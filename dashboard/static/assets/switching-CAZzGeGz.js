@@ -65,7 +65,7 @@ refusing, the result expired). The replacement is immediate, without cooldown an
 
 - The new node is taken from another **provider** if possible: blocks often hit a whole provider or subnet.
 - The choice is weighted and [balanced](#balance), not just the top-rated node.
-- If the monitor removed the node, its host is penalised for \`selection.host_penalty\` (3 h): neither the reserve
+- If the monitor removed the node, its host (the whole /24 subnet of the entry address) is penalised for \`selection.host_penalty\` (3 h): neither the reserve
   nor a replacement takes nodes of that host.
 - Connections left on the failed node are closed (also when the group goes to its fallback outbound), and applications
   reopen them through the new one. A scheduled rotation does not close them if \`selector.interrupt_exist_connections\`
@@ -154,6 +154,8 @@ flowchart TD
   does not count. 10 seconds with such drops within 10 minutes and
   5 within the 10 minutes before them are an emergency without a probe too (\`monitor.drops\`).
 - Live user traffic is the best proof: while it flows, no probes are made. A group nobody uses is not probed.
+- The probe speed is measured from the first byte: SOCKS negotiation, connection setup and the TLS handshake are not
+  counted, so a distant node is not falsely accused of throttling. Regular \`download\` and \`heavy\` checks count the whole time.
 - Connection errors are read from the sing-box log file (\`log.output\` of the running config). Without a log file
   this signal does not work.
 - The monitor also watches \`failsafe-out\` of a group that has no candidates, and brings back the selector choice if

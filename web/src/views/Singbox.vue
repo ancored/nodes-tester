@@ -21,6 +21,16 @@ function changedPaths(left, right, prefix = '', out = []) {
   } else if (JSON.stringify(left) !== JSON.stringify(right)) out.push(prefix || t('(whole file)'))
   return out
 }
+const jsonCheck = computed(() => {
+  try { JSON.parse(text.value); return { ok: true, error: '' } }
+  catch (e) { return { ok: false, error: e.message } }
+})
+function formatJson() {
+  if (!jsonCheck.value.ok) return
+  text.value = JSON.stringify(JSON.parse(text.value), null, 2) + '\n'
+  changed()
+  syncRules()
+}
 function syncRules() {
   if (path.value !== 'rules.json') return
   try {
@@ -145,7 +155,6 @@ async function removePreset() {
     notice.value = t('Preset deleted.')
   } catch (e) { error.value = e.message; if (e.status === 409) conflicted.value = true }
 }
-// Файлы по назначению: так пресет или клиентская база находятся без прокрутки полосы кнопок.
 const FILE_GROUPS = [[t('Main'), p => known.includes(p)], [t('Rule presets'), p => p.startsWith('presets/')],
   [t('Rule sources'), p => p.startsWith('rules/')], [t('Client presets'), p => p.startsWith('clients/presets/')],
   [t('Clients'), p => p.startsWith('clients/')], [t('Other'), () => true]]
@@ -157,7 +166,7 @@ const fileGroups = computed(() => {
 async function pick(event) {
   const next = event.target.value
   await select(next)
-  event.target.value = path.value                 // отмена при несохранённых правках — вернуть выбор
+  event.target.value = path.value
 }
 function addPath() {
   const next = newPath.value.trim()
@@ -174,77 +183,106 @@ onBeforeRouteLeave(() => !dirty.value || window.confirm(t('Discard unsaved file 
 
 <template>
   <section class="panel">
-    <h2>{{ t('sing-box source files') }}<HelpButton topic="singbox-files#files" /></h2>
+    <div class="panel-head">
+      <h2>{{ t('sing-box source files') }}</h2>
+      <HelpButton topic="singbox-files#files" />
+    </div>
     <p v-if="!auth.verified" class="notice">{{ t('Log in with the administrator token.') }}</p>
     <p v-else-if="!can('singbox_files')" class="notice">{{ t('The editor is available only in the embedded admin panel with a running orchestrator.') }}</p>
     <template v-else>
       <p v-if="error" class="notice bad" role="alert">{{ error }}</p>
       <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-      <div class="toolbar file-picker">
-        <label>{{ t('File') }}<select :value="path" @change="pick($event)">
-          <optgroup v-for="[title, items] in fileGroups" :key="title" :label="title">
-            <option v-for="item in items" :key="item" :value="item">{{ item }}</option>
-          </optgroup>
-        </select></label>
+      <div class="toolbar file-picker" style="margin-bottom: 0">
+        <label>{{ t('File') }}
+          <select :value="path" @change="pick($event)">
+            <optgroup v-for="[title, items] in fileGroups" :key="title" :label="title">
+              <option v-for="item in items" :key="item" :value="item">{{ item }}</option>
+            </optgroup>
+          </select>
+        </label>
         <label>{{ t('New or another path') }}<input v-model="newPath" placeholder="presets/my-rules.json" @keydown.enter="addPath" /></label>
         <button class="btn" :disabled="!newPath.trim()" @click="addPath">{{ t('Open or create') }}</button>
       </div>
     </template>
   </section>
+
   <section v-if="can('singbox_files')" class="panel">
-    <h2>{{ path }}<HelpButton topic="singbox-files#editor" /></h2>
+    <div class="panel-head">
+      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+        <h2 class="mono" style="margin: 0">{{ path }}</h2>
+        <span class="pill" :class="jsonCheck.ok ? 'pill-good' : 'pill-bad'">
+          {{ jsonCheck.ok ? '✓ JSON OK' : '✕ ' + t('JSON error: {error}', { error: jsonCheck.error }) }}
+        </span>
+      </div>
+      <HelpButton topic="singbox-files#editor" />
+    </div>
+
     <template v-if="path === 'rules.json'">
-      <h3>{{ t('Rule sources') }}<HelpButton topic="singbox-files#rules-json" /></h3>
+      <div class="panel-head" style="margin-top: 4px">
+        <h3>{{ t('Rule sources') }}</h3>
+        <HelpButton topic="singbox-files#rules-json" />
+      </div>
       <p v-if="!rulesValid" class="notice bad">{{ t('Fix the JSON below to edit the rule list.') }}</p>
       <template v-else>
         <div v-for="(item, index) in ruleRows" :key="index" class="rule-row">
           <label>{{ t('Destination') }} <input :value="item.dest" placeholder="category-ru.srs" @input="editRule(index, 'dest', $event.target.value)" /></label>
           <label>{{ t('Source') }} <select :value="item.url !== undefined ? 'url' : 'file'" @change="editRule(index, 'source', $event.target.value)"><option value="url">URL</option><option value="file">{{ t('Local file') }}</option></select></label>
-          <label v-if="item.url !== undefined">URL <input :value="item.url" type="url" placeholder="https://example.org/rule.srs" @input="editRule(index, 'url', $event.target.value)" /></label>
+          <label v-if="item.url !== undefined" style="flex: 1">URL <input :value="item.url" type="url" placeholder="https://example.org/rule.srs" @input="editRule(index, 'url', $event.target.value)" /></label>
           <template v-else>
             <label>{{ t('Path') }} <input :value="item.file" placeholder="rules/my-domains.json" @input="editRule(index, 'file', $event.target.value)" /></label>
-            <label>{{ t('Upload a local JSON') }} <input type="file" accept=".json,application/json" @change="uploadLocal($event, item.file)" /></label>
+            <label class="btn sm file-btn">{{ t('Upload a local JSON') }} <input type="file" accept=".json,application/json" class="sr-only" @change="uploadLocal($event, item.file)" /></label>
           </template>
-          <button class="btn" @click="removeRule(index)">{{ t('Delete source') }}</button>
+          <button class="btn sm danger" @click="removeRule(index)">{{ t('Delete source') }}</button>
         </div>
-        <button class="btn" @click="addRule">{{ t('Add source') }}</button>
+        <button class="btn sm" @click="addRule" style="margin-bottom: 12px">{{ t('Add source') }}</button>
       </template>
     </template>
-    <label>{{ t('Upload JSON into the draft') }} <input type="file" accept=".json,application/json" @change="upload" /></label>
-    <label class="json-editor-label">{{ t('JSON content') }} <textarea v-model="text" class="cfg-editor" spellcheck="false" rows="20" @input="changed(); syncRules()"></textarea></label>
-    <p v-if="conflicted" class="notice bad" role="alert">{{ t('The file changed in another window. Reload it before saving.') }}</p>
-    <div class="actions">
-      <button class="btn" :disabled="!dirty || saving || conflicted" @click="save">{{ t('Save file') }}</button>
-      <button class="btn" @click="select(path)">{{ t('Reload file') }}</button>
-      <button v-if="isPreset(path) && revision !== 'missing'" class="btn" :disabled="saving" @click="removePreset">{{ t('Delete preset') }}</button>
+
+    <div class="toolbar">
+      <span class="mut" style="font-size: 12px">{{ t('JSON content') }}</span>
+      <span style="flex: 1"></span>
+      <button type="button" class="btn sm" :disabled="!jsonCheck.ok" @click="formatJson">{{ t('Format JSON') }}</button>
+      <label class="btn sm file-btn">{{ t('Upload JSON into the draft') }} <input type="file" accept=".json,application/json" class="sr-only" @change="upload" /></label>
     </div>
-    <h3>{{ t('Previous versions') }}<HelpButton topic="singbox-files#versions" /></h3>
-    <p v-if="!versions.length">{{ t('No previous versions.') }}</p>
-    <div class="versions">
+    <textarea v-model="text" class="cfg-editor" spellcheck="false" rows="20" :aria-label="t('JSON content')" @input="changed(); syncRules()"></textarea>
+    <p v-if="conflicted" class="notice bad" role="alert" style="margin-top: 10px">{{ t('The file changed in another window. Reload it before saving.') }}</p>
+    <div class="actions">
+      <button class="btn primary" :disabled="!dirty || saving || conflicted || !jsonCheck.ok" @click="save">{{ t('Save file') }}</button>
+      <button class="btn" @click="select(path)">{{ t('Reload file') }}</button>
+      <button v-if="isPreset(path) && revision !== 'missing'" class="btn danger" :disabled="saving" @click="removePreset">{{ t('Delete preset') }}</button>
+    </div>
+
+    <div class="panel-head" style="margin-top: 14px">
+      <h3>{{ t('Previous versions') }}</h3>
+      <HelpButton topic="singbox-files#versions" />
+    </div>
+    <p v-if="!versions.length" class="mut">{{ t('No previous versions.') }}</p>
+    <div v-else class="versions">
       <div v-for="ts in versions" :key="ts" class="version-row">
-        <span>{{ versionTime(ts) }}</span>
-        <button class="btn" :disabled="dirty || conflicted" @click="showVersion(ts)">{{ t('View') }}</button>
-        <button class="btn" :disabled="dirty || conflicted || preview?.ts !== ts" @click="restore(ts)">{{ t('Restore') }}</button>
+        <span class="mono" style="font-size: 12px">{{ versionTime(ts) }}</span>
+        <button class="btn sm" :disabled="dirty || conflicted" @click="showVersion(ts)">{{ t('View') }}</button>
+        <button class="btn sm" :disabled="dirty || conflicted || preview?.ts !== ts" @click="restore(ts)">{{ t('Restore') }}</button>
       </div>
     </div>
-    <div v-if="preview" class="version-preview">
-      <h4>{{ t('Version {time}', { time: versionTime(preview.ts) }) }}</h4>
-      <p>{{ preview.paths.length ? t('Differing fields ({n}): {list}', { n: preview.paths.length, list: preview.paths.slice(0, 30).join(', ') + (preview.paths.length > 30 ? '…' : '') }) : t('The content matches the current file.') }}</p>
+    <div v-if="preview" class="version-preview panel-subtle" style="margin-top: 10px">
+      <h4 style="margin: 0 0 6px">{{ t('Version {time}', { time: versionTime(preview.ts) }) }}</h4>
+      <p class="field-note">{{ preview.paths.length ? t('Differing fields ({n}): {list}', { n: preview.paths.length, list: preview.paths.slice(0, 30).join(', ') + (preview.paths.length > 30 ? '…' : '') }) : t('The content matches the current file.') }}</p>
       <pre>{{ JSON.stringify(preview.data, null, 2) }}</pre>
     </div>
   </section>
 </template>
 
 <style scoped>
-.actions, .versions { display: flex; flex-wrap: wrap; gap: .5rem; margin: .7rem 0 }
-.file-picker { align-items: end }
-.file-picker label { min-width: 0; max-width: 100% }
-.file-picker select { width: 18rem }
-.json-editor-label { display: block; margin: 1rem 0 }
-.cfg-editor { display: block; margin-top: 6px }
-.rule-row { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; margin: .7rem 0; padding: .7rem; border: 1px solid var(--line); border-radius: .5rem }
-.rule-row label { display: flex; flex-direction: column; gap: .2rem; min-width: 0; max-width: 100% }
-.rule-row input { max-width: 20rem }
-.version-row { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem }
-.version-preview pre { max-height: 22rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere }
+.actions { display: flex; flex-wrap: wrap; gap: .5rem; margin: .8rem 0; }
+.versions { display: flex; flex-direction: column; gap: 6px; margin: .6rem 0; }
+.file-picker { align-items: end; }
+.file-picker label { min-width: 0; max-width: 100%; }
+.file-picker select { width: 18rem; }
+.rule-row { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; margin: .6rem 0; padding: .7rem; background: var(--surface-2); border: 1px solid var(--line-subtle); border-radius: var(--radius); }
+.rule-row label { display: flex; flex-direction: column; gap: .2rem; min-width: 0; max-width: 100%; }
+.rule-row input { max-width: 20rem; }
+.version-row { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.version-preview pre { max-height: 22rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; font-size: 12px; }
+.file-btn { position: relative; overflow: hidden; flex-direction: row; }
+.sr-only { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 </style>

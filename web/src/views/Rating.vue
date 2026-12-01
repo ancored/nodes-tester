@@ -12,12 +12,12 @@ const s = useSnapshot()
 const rows = computed(() => s.data.rating || [])
 const spark = computed(() => s.data.score_spark || {})
 
-const c01 = (v) => fixed(v, 2)
+const c01 = v => fixed(v, 2)
 const columns = [
   ...nodeColumns({ crc: 'id', route: true }),
   { key: 'score', title: t('rating'), slot: true },
   { key: 'active', title: t('selected'), slot: true },
-  { key: 'reserve', title: t('reserve'), l: true, fmt: (v) => v || '—' },
+  { key: 'reserve', title: t('reserve'), l: true, fmt: v => v || '—' },
   { key: 'reliability', title: t('reliability'), fmt: c01 },
   { key: 'consistency', title: t('consistency'), fmt: c01 },
   { key: 'throttle', title: t('throttling'), fmt: c01 },
@@ -27,7 +27,7 @@ const columns = [
   { key: 'spark', title: t('history'), l: true, slot: true },
   { key: 'samples', title: t('samples') },
 ]
-const rowClass = (r) => (+r.active === 1 ? 'active' : '')
+const rowClass = r => (+r.active === 1 ? 'active' : '')
 </script>
 
 <template>
@@ -39,7 +39,7 @@ const rowClass = (r) => (+r.active === 1 ? 'active' : '')
         <b :class="scoreClass(row.score)">{{ (+row.score).toFixed(1) }}</b>
       </template>
       <template #cell-active="{ row }">
-        <b v-if="+row.active === 1" class="good">{{ t('Yes') }}</b>
+        <span v-if="+row.active === 1" class="pill pill-good"><span class="status-dot"></span>{{ t('Yes') }}</span>
         <span v-else class="mut">{{ t('No') }}</span>
       </template>
       <template #cell-spark="{ row }">
