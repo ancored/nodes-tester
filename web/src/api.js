@@ -12,28 +12,45 @@ export function requestLogout() {
   if (auth.dirty && !window.confirm(t('There are unsaved settings. Log out and discard them?'))) return
   logout()
 }
-async function request(method, path, body, headers = {}) {
-  const current = getToken()
-  if (current) headers['X-Admin-Token'] = current
-  if (body !== undefined) headers['Content-Type'] = 'application/json'
-  const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 12000)
+async function request(method, path, body, headers = {}, opts = {}) {
+  const current = getToken(), reqHeaders = { ...headers }
+  if (current) reqHeaders['X-Admin-Token'] = current
+  if (body !== undefined) reqHeaders['Content-Type'] = 'application/json'
+  const controller = new AbortController()
+  let timedOut = false
+  const timeout = setTimeout(() => { timedOut = true; controller.abort() }, opts.timeout ?? 12000)
+  const onAbort = () => controller.abort()
+  if (opts.signal) {
+    if (opts.signal.aborted) controller.abort()
+    else opts.signal.addEventListener('abort', onAbort, { once: true })
+  }
   try {
-    const resp = await fetch('/api' + path, { method, headers, cache: 'no-store', signal: controller.signal,
+    const resp = await fetch('/api' + path, { method, headers: reqHeaders, cache: 'no-store', signal: controller.signal,
       body: body !== undefined ? JSON.stringify(body) : undefined })
     let data
-    try { data = await resp.json() } catch { throw new Error(t('Unrecognised server response')) }
+    try { data = await resp.json() } catch (e) {
+      if (e.name === 'AbortError' || e instanceof TypeError) throw e
+      throw new Error(t('Unrecognised server response'))
+    }
     if (!resp.ok) {
       if (resp.status === 401 && current === getToken()) auth.verified = false
       const err = new Error(data.error || 'HTTP ' + resp.status); err.status = resp.status; throw err
     }
     return data
   } catch (e) {
-    if (e.name === 'AbortError') throw new Error(t('The server did not respond within 12 seconds. Refresh the data.'))
+    if (e.name === 'AbortError') {
+      if (timedOut) throw new Error(t('The server did not respond within 12 seconds. Refresh the data.'))
+      throw e
+    }
     if (e instanceof TypeError) throw new Error(t('No connection to the admin server. Check the network and refresh the data.'))
     throw e
-  } finally { clearTimeout(timeout) }
+  } finally {
+    clearTimeout(timeout)
+    opts.signal?.removeEventListener('abort', onAbort)
+  }
 }
-export const api = { get: p => request('GET', p), post: (p,b,h) => request('POST',p,b ?? {},h),
+export const api = { get: (p, opts) => request('GET', p, undefined, {}, opts),
+  post: (p,b,h) => request('POST',p,b ?? {},h),
   put: (p,b,h) => request('PUT',p,b ?? {},h), del: (p,h) => request('DELETE',p,undefined,h) }
 export async function login(t, remember = false) {
   setToken(t.trim()); const epoch = auth.epoch; auth.checking = true; auth.error = ''
@@ -52,7 +69,7 @@ export async function login(t, remember = false) {
 }
 export async function initSession() {
   try { auth.capabilities = await api.get('/capabilities') } catch(e) { auth.error = e.message }
-  if (getToken()) await login(getToken(),true)
+  if (getToken()) await retrySession()
 }
 // Re-check a kept token after a transient failure without resetting the snapshot.
 export async function retrySession() {

@@ -245,6 +245,8 @@ class ResultCellsTest(unittest.TestCase):
         db = os.path.join(tmp, "s.db")
         st = Storage(StorageConfig(path=db))
         try:
+            st._db.execute("INSERT INTO nodes (crc, present) VALUES ('abcd1234', 1)")
+            st._db.commit()
             st.add_results({"id": "abcd1234", "round": 1, "tests": {
                 "connectivity": {"ok": True, "exit_ip": "1.1.1.1", "country": "NL"}}})
             st.add_results({"id": "abcd1234", "round": 1, "tests": {

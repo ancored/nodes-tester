@@ -51,11 +51,11 @@ python3 -m dashboard -c config/config.json --host 127.0.0.1 --port 8088
 | Группа | Маршруты | Назначение |
 |---|---|---|
 | Сессия | `/api/capabilities`, `/api/session` | режим сервера и проверка доступа |
-| Данные | `/api/data`, `/api/rating`, `/api/results` и другие срезы | чтение SQLite и состояния |
+| Данные | `/api/data`, `/api/rating`, `/api/results`, `/api/graveyard` и другие срезы | чтение SQLite и состояния (`/api/graveyard` отдаёт архивные ноды отдельно от `/api/data`) |
 | Конфиг | `/api/config`, `/api/config/sections`, `/api/config/schema` | чтение и атомарная запись `config.json` (подписки, группы, тестер, конвейер — один файл): весь файл по ревизии или только изменённые разделы; схема даёт значения по умолчанию для подсказок форм |
 | Варианты формы | `/api/config/subscription-options` | варианты User-Agent, заголовки Happ, HWID установки, имена проверок и типов IP, встроенные регионы, состояние подписок из raw (`sources`) |
 | Группы | `/api/groups`, `/api/nodes/{crc}/groups` | состояние групп (активная нода или запасной выход, кандидаты, резерв); проверки групп для ноды с временем результатов |
-| Карточка | `/api/nodes/{crc}/score-history`, `/api/nodes/{crc}/details` | история рейтинга; JSON ноды, строки для `node_crc` и `cred_crc`, пути учётных данных (details требует токен) |
+| Карточка | `/api/nodes/{crc}/score-history`, `/api/nodes/{crc}/details` | история рейтинга, сводка карточки ноды и последние результаты тестов; JSON ноды, строки для `node_crc` и `cred_crc`, пути учётных данных (details требует токен) |
 | Ноды | `/api/nodes/{crc}/...` | бан, карантин и снятие ограничений |
 | Переключение | `/api/groups/{group}/switch` | ручной выбор кандидата; 409 содержит `code` и `allowed_groups` |
 | Runner | `/api/status`, `/api/run/tests`, `/api/logs` | состояние, тестирование по запросу и журнал |
@@ -174,7 +174,7 @@ JSON в карточке берётся из `nodes.json`; если фрагме
 `webapp.py` реализует небольшой HTTP-каркас на стандартной библиотеке Python:
 
 - маршруты по методу и шаблону пути;
-- JSON-ответы и проверку размера тела;
+- JSON-ответы, сжатие `gzip` для крупных текстовых и JSON-ответов при `Accept-Encoding: gzip` и проверку размера тела;
 - авторизацию API;
 - безопасную раздачу файлов из `dashboard/static`;
 - SPA fallback только для URL без расширения.

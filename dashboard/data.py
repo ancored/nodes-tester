@@ -26,8 +26,82 @@ _SCORE_SELECT = (
 )
 
 
+def _node_card(con, crc: str, node, history: list) -> dict:
+    """Публичная сводка для карточки ноды (без секретов): статус, последний замер, цепочка, события, переключения, трафик."""
+    from nodes_tester.entry import is_ip
+    res_rows = [dict(r) for r in con.execute("""
+        SELECT r.crc AS crc, r.test AS test, r.ok AS ok, r.metrics AS metrics,
+               r.error AS error, r.ts AS ts,
+               n.provider AS provider, n.protocol AS protocol, n.country AS country
+        FROM (SELECT id FROM (
+                SELECT rowid AS id,
+                       ROW_NUMBER() OVER (PARTITION BY test ORDER BY ts DESC, rowid DESC) AS k
+                FROM results WHERE crc = ? AND test != '_select'
+              ) WHERE k = 1) last
+        CROSS JOIN results r ON r.rowid = last.id
+        JOIN nodes n ON n.crc = r.crc""", (crc,))]
+    by_test = {r["test"]: r for r in res_rows}
+    conn = by_test.get("connectivity")
+    conn_metrics = _json_dict(conn["metrics"]) if conn and conn["ok"] else {}
+    conn_exit_ip = conn_metrics.get("exit_ip") or ""
+    ip_info = {}
+    if conn_exit_ip:
+        row = con.execute(
+            "SELECT ip, asn, as_name, isp, org, country, mobile, proxy, hosting, ts "
+            "FROM ip_info WHERE ip = ?", (conn_exit_ip,)).fetchone()
+        if row:
+            ip_info[conn_exit_ip] = dict(row)
+    connected_ts = None
+    if by_test and not (conn and conn["ok"]) and node["country"]:
+        connected_ts = con.execute(
+            "SELECT MAX(ts) FROM results WHERE crc = ? AND test = 'connectivity' AND ok",
+            (crc,)).fetchone()[0]
+    res_row = _build_result_row(crc, by_test, connected_ts, ip_info) if by_test else None
+    node_info = {
+        "crc": crc, "node": node["tag"], "title": node["title"],
+        "provider": node["provider"], "protocol": node["protocol"],
+        "country": node["country"], "server": node["server"],
+        "present": node["present"], "banned": node["banned"],
+        "score": node["score"] if node["score"] is not None else (history[0]["score"] if history else None),
+        "region": node["region"], "active": node["active"], "reserve": node["reserve"],
+        "gstate": node["gstate"], "guntil": node["guntil"], "gstreak": node["gstreak"],
+        "first_seen": node["first_seen"], "last_seen": node["last_seen"],
+    }
+    exit_ip = node["exit_ip"] or conn_exit_ip
+    exit_cc = node["exit_cc"] or (conn_metrics.get("country") or "")
+    if exit_ip and exit_cc:
+        server = node["server"] or ""
+        if is_ip(server):
+            entry_ips = [server]
+        else:
+            erow = con.execute("SELECT ips FROM entry_dns WHERE host = ?", (server,)).fetchone()
+            entry_ips = [ip for ip in ((erow["ips"] if erow else "") or "").split(",") if ip]
+        if entry_ips:
+            ips = sorted(set(entry_ips) | {exit_ip})
+            ph = ",".join("?" * len(ips))
+            chain_ip_info = {r["ip"]: dict(r) for r in con.execute(
+                f"SELECT ip, asn, as_name, isp, country FROM ip_info WHERE ip IN ({ph})", ips)}
+            cinfo = _format_chain(entry_ips, exit_ip, exit_cc, chain_ip_info)
+            node_info.update(cinfo)
+            if res_row is not None:
+                res_row.update(cinfo)
+    events = [dict(r) for r in con.execute(
+        "SELECT ts, crc, event, reason, streak FROM node_events "
+        "WHERE crc=? ORDER BY ts DESC, rowid DESC LIMIT 200", (crc,))]
+    switches = [dict(r) for r in con.execute(
+        "SELECT ts, region, tag, crc, reason, score, prev FROM activations "
+        "WHERE crc=? ORDER BY ts DESC, rowid DESC LIMIT 200", (crc,))]
+    tr = con.execute(
+        "SELECT COALESCE(SUM(up),0) AS up, COALESCE(SUM(down),0) AS down "
+        "FROM traffic WHERE crc=? AND is_tester=0", (crc,)).fetchone()
+    traffic = ({"crc": crc, "up": tr["up"], "down": tr["down"], "total": tr["up"] + tr["down"]}
+               if (tr["up"] or tr["down"]) else None)
+    return {"score_history": history, "node": node_info, "result": res_row,
+            "events": events, "switches": switches, "traffic": traffic}
+
+
 def node_detail(cfg, crc: str, include_config=False) -> dict:
-    """Read one node's retained history; secrets only for the authenticated route."""
+    """Read one node's retained history and card summary; secrets only for the authenticated route."""
     from naming import canonical, credential_paths, node_key, node_payload, split_payload
     db = cfg.storage.path
     if not db or not os.path.exists(db):
@@ -36,12 +110,20 @@ def node_detail(cfg, crc: str, include_config=False) -> dict:
     with closing(sqlite3.connect(Path(db).resolve().as_uri() + "?mode=ro", uri=True)) as con:
         con.row_factory = sqlite3.Row
         con.execute("BEGIN")
-        node = con.execute("SELECT tag, payload FROM nodes WHERE crc=?", (crc,)).fetchone()
+        node = con.execute("""
+            SELECT n.tag, n.title, n.provider, n.protocol, n.country, n.server,
+                   n.present, COALESCE(n.banned, 0) AS banned, n.first_seen, n.last_seen, n.payload,
+                   s.score, s.region, s.active, s.reserve, s.exit_ip, s.exit_cc,
+                   g.reason AS gstate, g.until AS guntil, g.streak AS gstreak
+            FROM nodes n
+            LEFT JOIN scores s ON s.crc = n.crc
+            LEFT JOIN garbage g ON g.crc = n.crc
+            WHERE n.crc = ?""", (crc,)).fetchone()
         if node is None:
             return {}
         history = [dict(r) for r in con.execute(
             "SELECT rowid AS sample_id, ts, score FROM score_history WHERE crc=? ORDER BY ts DESC, rowid DESC", (crc,))]
-        result = {"score_history": history}
+        result = _node_card(con, crc, node, history)
         if not include_config:
             return result
         fragment = None
@@ -238,6 +320,28 @@ def collect(cfg) -> dict:
         con.close()
 
 
+def collect_graveyard(cfg) -> dict:
+    """Архив ушедших нод (present = 0): грузится отдельно от /api/data."""
+    db = cfg.storage.path
+    if not db or not os.path.exists(db):
+        return {"generated": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "source": {"state": "missing", "message": "База ещё не создана"},
+                "graveyard": []}
+    con = sqlite3.connect(Path(db).resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
+    con.row_factory = sqlite3.Row
+    token = _connection.set(con)
+    try:
+        con.execute("BEGIN")
+        ev = _event_stats(db, present=0)
+        days = int(getattr(cfg.storage, "retention_days", 30) or 30)
+        return {"generated": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "source": {"state": "ok", "message": "Снимок SQLite"},
+                "graveyard": _graveyard(db, ev, days)}
+    finally:
+        _connection.reset(token)
+        con.close()
+
+
 def _collect(cfg) -> dict:
     db = cfg.storage.path
 
@@ -274,9 +378,14 @@ def _collect(cfg) -> dict:
     user_up = sum(r["up"] for r in rows)
     user_down = sum(r["down"] for r in rows)
     traffic_total = user_up + user_down
-    tester_rows = _query(db, "SELECT COALESCE(SUM(up),0) AS up, COALESCE(SUM(down),0) AS down FROM traffic WHERE is_tester=1")
-    tester_up = tester_rows[0]["up"] if tester_rows else 0
-    tester_down = tester_rows[0]["down"] if tester_rows else 0
+    traffic_summary = {r["is_tester"]: r for r in _query(db, """
+        SELECT is_tester, COALESCE(SUM(up),0) AS up, COALESCE(SUM(down),0) AS down,
+               MIN(ts) AS start, MAX(ts) AS end
+        FROM traffic GROUP BY is_tester""")}
+    tester_row = traffic_summary.get(1) or {}
+    user_row = traffic_summary.get(0) or {}
+    tester_up = tester_row.get("up", 0)
+    tester_down = tester_row.get("down", 0)
     cutoff = int(time.time()) - 86400
     tester_download_24h = _test_downloads(db, cutoff)
     traffic_providers = _sum_by(rows, "provider", {"leaf"})
@@ -295,22 +404,12 @@ def _collect(cfg) -> dict:
     results = _results(db)
 
     # --- Жизненный цикл / деградация нод (node_events + garbage + nodes) ---
-    ev = _event_stats(db)                 # crc -> {garbage_count, last_garbage, fails, first_garbage}
+    ev = _event_stats(db, present=1)      # crc -> {garbage_count, last_garbage, fails, first_garbage}
     garbage = _garbage_table(db, ev)
     longevity, dropouts = _degradation(db, ev)
-    graveyard = _graveyard(db, ev, int(getattr(cfg.storage, "retention_days", 30) or 30))
     attrition = _attrition(db)
     score_spark = _score_spark(db)
     nodes = _nodes_list(db)
-    # Ушедшие из подписок ноды — только в «Архиве» (_graveyard): их строки помечены removed,
-    # «Результаты» их не показывают, карточка ноды — показывает. Ключи, которых нет в базе
-    # (прежние ноды), не отдаём.
-    archived = {g["crc"] for g in graveyard}
-    known = {n["crc"] for n in nodes} | archived
-    results["rows"] = [r for r in results.get("rows", []) if r["crc"] in known]
-    for r in results["rows"]:
-        if r["crc"] in archived:
-            r["removed"] = 1
     # Клиентские группы — по собранному whnodes.json: что получили клиенты.
     _, client_groups_of = node_groups(getattr(cfg, "whnodes_file", "") or "", kind="urltest")
     for table in (nodes, results["rows"], garbage, longevity, dropouts, rows):
@@ -321,8 +420,8 @@ def _collect(cfg) -> dict:
     for table in (rating, nodes, results["rows"]):
         for r in table:
             r.update(chains.get(r.get("crc") or r.get("id"), {}))
-    traffic_range = _query(db, "SELECT MIN(ts) AS start, MAX(ts) AS end FROM traffic WHERE is_tester=0")
-    tester_range = _query(db, "SELECT MIN(ts) AS start, MAX(ts) AS end FROM traffic WHERE is_tester=1")
+    traffic_range = {"start": user_row.get("start"), "end": user_row.get("end")}
+    tester_range = {"start": tester_row.get("start"), "end": tester_row.get("end")}
 
     return {
         "generated": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -345,12 +444,11 @@ def _collect(cfg) -> dict:
         "garbage": garbage,
         "longevity": longevity,
         "dropouts": dropouts,
-        "graveyard": graveyard,
         "attrition": attrition,
         "score_spark": score_spark,
         "nodes": nodes,
-        "traffic_range": traffic_range[0] if traffic_range else {},
-        "traffic_tester_range": tester_range[0] if tester_range else {},
+        "traffic_range": traffic_range,
+        "traffic_tester_range": tester_range,
         "retention_days": cfg.storage.retention_days,
         "node_events": _query(db, "SELECT ts, crc, event, reason, streak FROM node_events ORDER BY ts DESC, rowid DESC LIMIT 500"),
     }
@@ -410,8 +508,11 @@ def _switch_history(db: str) -> list[dict]:
     """История переключений (activations): последние 200; active = последняя запись региона.
     Провайдер/протокол/crc — из тега ноды, страна — измеренная (таблица nodes)."""
     rows = _query(db, "SELECT a.ts AS ts, a.region AS region, a.tag AS tag, a.crc AS crc, "
-                      "a.reason AS reason, a.score AS score, a.prev AS prev, n.country AS cc "
-                      "FROM activations a LEFT JOIN nodes n ON n.crc = a.crc "
+                      "a.reason AS reason, a.score AS score, a.prev AS prev, "
+                      "n.country AS cc, p.tag AS prev_tag "
+                      "FROM activations a "
+                      "LEFT JOIN nodes n ON n.crc = a.crc "
+                      "LEFT JOIN nodes p ON p.crc = a.prev "
                       "ORDER BY a.ts DESC, a.rowid DESC LIMIT 200")
     latest = {r["region"]: r["mts"] for r in _query(
         db, "SELECT region, MAX(ts) AS mts FROM activations GROUP BY region")}
@@ -595,10 +696,22 @@ def _ip_type(node: dict, metrics_json: str, ip_info: dict) -> None:
                                               info.get("org")) if x)
 
 
+def _format_chain(entry_ips, exit_ip: str, exit_cc: str, ip_info: dict) -> dict:
+    from nodes_tester.entry import chain
+    info = chain(entry_ips, exit_ip, exit_cc, ip_info)
+    if not info:
+        return {}
+    is_chain = info.pop("chain")
+    if is_chain:
+        info["chain"] = f"{info['entry_cc'] or '?'}→{info['exit_cc']}" + (" WARP" if info["warp"] else "")
+    info["route"] = info.get("chain") or info["exit_cc"]
+    return info
+
+
 def _chains(db: str) -> dict:
     """Ключ ноды → вход и выход (nodes_tester.entry.chain) и строки для поиска и сортировки
     столбцов: chain — «FI→NL» только у цепочки, route — она же или страна выхода прямой ноды."""
-    from nodes_tester.entry import chain, is_ip
+    from nodes_tester.entry import is_ip
     entry = {r["host"]: [ip for ip in (r["ips"] or "").split(",") if ip]
              for r in _query(db, "SELECT host, ips FROM entry_dns")}
     ip_info = {r["ip"]: r for r in _query(db, "SELECT ip, asn, as_name, isp, country FROM ip_info")}
@@ -606,62 +719,66 @@ def _chains(db: str) -> dict:
     for r in _query(db, "SELECT s.crc AS crc, s.exit_ip AS exit_ip, s.exit_cc AS exit_cc, "
                         "n.server AS server FROM scores s JOIN nodes n ON n.crc = s.crc"):
         server = r["server"] or ""
-        info = chain([server] if is_ip(server) else entry.get(server), r["exit_ip"], r["exit_cc"], ip_info)
-        if not info:
-            continue
-        is_chain = info.pop("chain")
-        if is_chain:
-            info["chain"] = f"{info['entry_cc'] or '?'}→{info['exit_cc']}" + (" WARP" if info["warp"] else "")
-        info["route"] = info.get("chain") or info["exit_cc"]
-        out[r["crc"]] = info
+        info = _format_chain([server] if is_ip(server) else entry.get(server),
+                             r["exit_ip"], r["exit_cc"], ip_info)
+        if info:
+            out[r["crc"]] = info
     return out
+
+
+def _build_result_row(crc: str, by_test: dict, connected_ts, ip_info: dict) -> dict:
+    any_row = next(iter(by_test.values()))
+    node = {"provider": any_row.get("provider"), "protocol": any_row.get("protocol"),
+            "country": any_row.get("country"), "crc": crc,
+            "ts": max(r["ts"] or 0 for r in by_test.values()), "cells": {}}
+    for test, r in by_test.items():
+        node["cells"][test] = {**_cell(test, r["ok"], r["metrics"], r.get("error")), "ts": r["ts"]}
+    conn = by_test.get("connectivity")
+    if conn and conn["ok"]:
+        _ip_type(node, conn["metrics"], ip_info)
+    elif node["country"]:
+        # Последнее соединение не прошло — флаг из прошлого замера, админка показывает
+        # его бледным с временем замера.
+        node["country_stale"] = 1
+        node["country_ts"] = connected_ts
+    return node
 
 
 def _results(db: str) -> dict:
     """Свод по ноде: последний результат каждого теста со временем замера. Служебная
     запись _select ('переключ.') в таблицу не выводится."""
-    # Только последняя строка каждого теста ноды: вся история results за retention в памяти
-    # обходилась в сотни мегабайт на каждый опрос админки.
+    # Только текущие ноды (present IS NOT 0) и последняя строка каждого теста: архивные
+    # ноды грузятся отдельно в карточке ноды, без сканирования всей истории.
     rows = _query(db, """
         SELECT r.crc AS crc, r.test AS test, r.ok AS ok, r.metrics AS metrics,
                r.error AS error, r.ts AS ts,
                n.provider AS provider, n.protocol AS protocol, n.country AS country
-        FROM (SELECT rowid AS id, ROW_NUMBER() OVER (PARTITION BY crc, test
-                                                     ORDER BY ts DESC, rowid DESC) AS k
-              FROM results WHERE test != '_select') last
-        JOIN results r ON r.rowid = last.id
-        LEFT JOIN nodes n ON n.crc = r.crc
-        WHERE last.k = 1 ORDER BY r.ts, r.rowid""")
+        FROM (SELECT id FROM (
+                SELECT r.rowid AS id,
+                       ROW_NUMBER() OVER (PARTITION BY r.crc, r.test ORDER BY r.ts DESC, r.rowid DESC) AS k
+                FROM nodes n CROSS JOIN results r ON r.crc = n.crc
+                WHERE n.present IS NOT 0 AND r.test != '_select'
+              ) WHERE k = 1) last
+        CROSS JOIN results r ON r.rowid = last.id
+        JOIN nodes n ON n.crc = r.crc
+        ORDER BY r.ts, r.rowid""")
     # Ключ ноды → время последнего соединения
     connected = {r["crc"]: r["ts"] for r in _query(db, """
-        SELECT crc, MAX(ts) AS ts FROM results
-        WHERE test = 'connectivity' AND ok GROUP BY crc""")}
+        SELECT r.crc, MAX(r.ts) AS ts
+        FROM nodes n CROSS JOIN results r ON r.crc = n.crc
+        WHERE n.present IS NOT 0 AND r.test = 'connectivity' AND r.ok
+        GROUP BY r.crc""")}
     ip_rows = _query(db, "SELECT ip, asn, as_name, isp, org, country, mobile, proxy, hosting, ts "
                          "FROM ip_info")
     ip_info = {r.get("ip"): r for r in ip_rows if r.get("ip")}
     latest: dict[str, dict] = {}
+    tests_seen: set[str] = set()
     for r in rows:
         latest.setdefault(r["crc"], {})[r["test"]] = r
+        tests_seen.add(r["test"])
 
-    tests_seen: set[str] = set()
-    node_rows: list[dict] = []
-    for crc, by_test in latest.items():
-        any_row = next(iter(by_test.values()))
-        node = {"provider": any_row.get("provider"), "protocol": any_row.get("protocol"),
-                "country": any_row.get("country"), "crc": crc,
-                "ts": max(r["ts"] or 0 for r in by_test.values()), "cells": {}}
-        for test, r in by_test.items():
-            node["cells"][test] = {**_cell(test, r["ok"], r["metrics"], r.get("error")), "ts": r["ts"]}
-            tests_seen.add(test)
-        conn = by_test.get("connectivity")
-        if conn and conn["ok"]:
-            _ip_type(node, conn["metrics"], ip_info)
-        elif node["country"]:
-            # Последнее соединение не прошло — флаг из прошлого замера, админка показывает
-            # его бледным с временем замера.
-            node["country_stale"] = 1
-            node["country_ts"] = connected.get(crc)
-        node_rows.append(node)
+    node_rows = [_build_result_row(crc, by_test, connected.get(crc), ip_info)
+                 for crc, by_test in latest.items()]
 
     # Все проверки — всегда: столбец без результатов (новая база, проверка ещё не шла)
     # показывает прочерки, а не пропадает.
@@ -672,15 +789,18 @@ def _results(db: str) -> dict:
 
 # --- Жизненный цикл / деградация нод ------------------------------------
 
-def _event_stats(db: str) -> dict:
-    """crc -> агрегаты node_events: gcount (раз в garbage), last/first_garbage, fails."""
-    rows = _query(db, """
-        SELECT crc,
-               SUM(event = 'garbage')  AS gcount,
-               MAX(CASE WHEN event = 'garbage' THEN ts END) AS last_garbage,
-               MIN(CASE WHEN event = 'garbage' THEN ts END) AS first_garbage,
-               SUM(event IN ('backoff', 'garbage')) AS fails
-        FROM node_events GROUP BY crc""")
+def _event_stats(db: str, present: "int | None" = None) -> dict:
+    """crc -> агрегаты node_events: gcount (раз в garbage), last/first_garbage, fails, removed_at."""
+    source = (f"nodes n CROSS JOIN node_events e ON e.crc = n.crc WHERE n.present = {int(present)}"
+              if present in (0, 1) else "node_events e")
+    rows = _query(db, f"""
+        SELECT e.crc AS crc,
+               SUM(e.event = 'garbage') AS gcount,
+               MAX(CASE WHEN e.event = 'garbage' THEN e.ts END) AS last_garbage,
+               MIN(CASE WHEN e.event = 'garbage' THEN e.ts END) AS first_garbage,
+               SUM(e.event IN ('backoff', 'garbage')) AS fails,
+               MAX(CASE WHEN e.event = 'removed' THEN e.ts END) AS removed_at
+        FROM {source} GROUP BY e.crc""")
     return {r["crc"]: r for r in rows}
 
 
@@ -765,9 +885,7 @@ def _graveyard(db: str, ev: dict, retention_days: int) -> list[dict]:
         SELECT n.crc AS crc, n.tag AS tag, n.title AS title, n.provider AS provider,
                n.protocol AS protocol, n.country AS cc,
                n.first_seen AS first_seen, n.last_seen AS last_seen,
-               COALESCE(n.banned, 0) AS banned, g.reason AS gstate,
-               (SELECT MAX(ts) FROM node_events e
-                 WHERE e.crc = n.crc AND e.event = 'removed') AS removed_at
+               COALESCE(n.banned, 0) AS banned, g.reason AS gstate
         FROM nodes n LEFT JOIN garbage g ON g.crc = n.crc
         WHERE n.present = 0""")
     if not nodes:
@@ -783,7 +901,7 @@ def _graveyard(db: str, ev: dict, retention_days: int) -> list[dict]:
         e = ev.get(r["crc"], {})
         fs = int(r["first_seen"] or now)
         ls = int(r["last_seen"] or fs)
-        removed = int(r["removed_at"] or ls)
+        removed = int(e.get("removed_at") or ls)
         h = hist.get(r["crc"], [])
         last = h[-1] if h else None
         if r.get("banned"):
@@ -825,13 +943,14 @@ def _attrition(db: str) -> list[dict]:
 
 
 def _score_spark(db: str, points: int = 24) -> dict:
-    """crc -> последние N значений score (по ts ↑) для спарклайна истории рейтинга."""
+    """crc -> последние N значений score (по ts ↑) текущих нод для спарклайна истории рейтинга."""
     out: dict[str, list] = {}
     for r in _query(db, f"""
             SELECT crc, score FROM (
-                SELECT crc, score, ts, rowid AS id,
-                       ROW_NUMBER() OVER (PARTITION BY crc ORDER BY ts DESC, rowid DESC) AS k
-                FROM score_history)
+                SELECT h.crc AS crc, h.score AS score, h.ts AS ts, h.rowid AS id,
+                       ROW_NUMBER() OVER (PARTITION BY h.crc ORDER BY h.ts DESC, h.rowid DESC) AS k
+                FROM nodes n CROSS JOIN score_history h ON h.crc = n.crc
+                WHERE n.present IS NOT 0)
             WHERE k <= {int(points)} ORDER BY crc, ts, id"""):
         out.setdefault(r["crc"], []).append(round(float(r["score"] or 0), 1))
     return out

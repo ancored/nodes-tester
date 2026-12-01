@@ -16,17 +16,14 @@ import HelpButton from '../components/HelpButton.vue'
 import IpTypeIcon from '../components/IpTypeIcon.vue'
 const s = useSnapshot(), route = useRoute(), tab = useQuery('tab','state')
 const crc = computed(() => String(route.params.crc).toLowerCase())
-// Ушедшая из подписок нода есть только в архиве: карточка строится по его строке.
-const node = computed(() => (s.data.nodes || []).find(n => n.crc.toLowerCase() === crc.value) || archivedNode())
-function archivedNode(){
-  const g = (s.data.graveyard || []).find(n => n.crc.toLowerCase() === crc.value)
-  return g && { ...g, node: g.tag, country: g.cc, present: 0, score: g.last }
-}
-const result = computed(() => s.data.results?.rows?.find(r => r.crc.toLowerCase() === crc.value))
-const events = computed(() => (s.data.node_events || []).filter(e => e.crc.toLowerCase() === crc.value))
-const switches = computed(() => (s.data.history || []).filter(e => e.crc?.toLowerCase() === crc.value))
-const traffic = computed(() => (s.data.node_traffic || []).find(n => n.crc === crc.value))
-const detail=ref(null), history=ref([]), detailError=ref(''), historyError=ref('')
+const card=ref(null), cardLoading=ref(false), detail=ref(null), history=ref([]), detailError=ref(''), historyError=ref('')
+// Ушедшая из подписок нода есть только на сервере: карточка подгружает её через /score-history.
+const node = computed(() => (s.data.nodes || []).find(n => n.crc.toLowerCase() === crc.value) || card.value?.node || null)
+const result = computed(() => s.data.results?.rows?.find(r => r.crc.toLowerCase() === crc.value) || card.value?.result || null)
+const spark = computed(() => s.data.score_spark?.[crc.value] || history.value.slice(0, 24).reverse().map(x => x.score))
+const events = computed(() => card.value?.events || (s.data.node_events || []).filter(e => e.crc.toLowerCase() === crc.value))
+const switches = computed(() => card.value?.switches || (s.data.history || []).filter(e => e.crc?.toLowerCase() === crc.value))
+const traffic = computed(() => (s.data.node_traffic || []).find(n => n.crc === crc.value) || card.value?.traffic || null)
 const historyFrom=ref(''), historyTo=ref('')
 const filteredHistory=computed(()=>history.value.filter(item=>{
   const from=historyFrom.value ? new Date(historyFrom.value).getTime()/1000 : -Infinity
@@ -47,9 +44,9 @@ function age(ts){ return ts ? t('{time} ago', { time: dur(Date.now()/1000-ts) })
 let requestId=0
 async function loadDetails() {
   const id=++requestId, epoch=auth.epoch, selected=crc.value
-  detail.value=null;history.value=[];detailError.value='';historyError.value='';clearHistoryRange()
+  card.value=null;detail.value=null;history.value=[];detailError.value='';historyError.value='';clearHistoryRange();cardLoading.value=true
   await Promise.all([
-    api.get('/nodes/'+selected+'/score-history').then(data=>{if(id===requestId && epoch===auth.epoch)history.value=data.score_history || []}).catch(e=>{if(id===requestId && epoch===auth.epoch)historyError.value=e.message}),
+    api.get('/nodes/'+selected+'/score-history').then(data=>{if(id===requestId && epoch===auth.epoch){card.value=data;history.value=data.score_history || []}}).catch(e=>{if(id===requestId && epoch===auth.epoch)historyError.value=e.message}).finally(()=>{if(id===requestId && epoch===auth.epoch)cardLoading.value=false}),
     can('edit_config') ? api.get('/nodes/'+selected+'/details').then(data=>{if(id===requestId && epoch===auth.epoch)detail.value=data}).catch(e=>{if(id===requestId && epoch===auth.epoch)detailError.value=e.message}) : Promise.resolve(),
   ])
 }
@@ -57,7 +54,7 @@ watch([crc,()=>auth.epoch,()=>auth.verified],loadDetails,{immediate:true})
 onUnmounted(()=>{requestId++})
 watch(()=>s.data.generated,async()=>{
   const id=requestId, epoch=auth.epoch, selected=crc.value
-  try {const data=await api.get('/nodes/'+selected+'/score-history');if(id===requestId && epoch===auth.epoch){history.value=data.score_history || [];historyError.value=''}}
+  try {const data=await api.get('/nodes/'+selected+'/score-history');if(id===requestId && epoch===auth.epoch){card.value=data;history.value=data.score_history || [];historyError.value=''}}
   catch(e){if(id===requestId && epoch===auth.epoch)historyError.value=e.message}
 })
 // Порядок полей — как в nodes.json; цвет строки — чей это CRC: настроек сервера или учётных данных.
@@ -70,7 +67,9 @@ const TABS = [['state',t('State')],['groups',t('Groups')],['results',t('Results'
 </script>
 <template>
   <p><RouterLink :to="{ path:'/nodes', query:{ q:crc } }">← {{ t('To the node list') }}</RouterLink></p>
-  <p v-if="!node" class="notice">{{ t('The node is not found in the current snapshot. Check the database or refresh the data.') }}</p>
+  <p v-if="!node && cardLoading">{{ t('Loading…') }}</p>
+  <p v-else-if="!node && historyError" class="notice bad">{{ historyError }} <button class="btn" @click="loadDetails">{{ t('Retry loading') }}</button></p>
+  <p v-else-if="!node" class="notice">{{ t('The node is not found in the current snapshot. Check the database or refresh the data.') }}</p>
   <template v-else>
     <section class="panel">
       <h2 class="break"><NodeKey :text="node.node" /><HelpButton topic="node-card#header" /></h2>
@@ -82,7 +81,7 @@ const TABS = [['state',t('State')],['groups',t('Groups')],['results',t('Results'
     </section>
     <nav class="chips" :aria-label="t('Node card')"><button v-for="[v,label] in TABS" class="chip" :class="{on:tab === v}" @click="tab = v" :key="v">{{ label }}</button></nav>
     <section v-if="tab === 'state'" class="panel">
-      <h2>{{ t('Rating change') }}<HelpButton topic="node-card#state" /></h2><Sparkline :vals="s.data.score_spark?.[crc] || []" />
+      <h2>{{ t('Rating change') }}<HelpButton topic="node-card#state" /></h2><Sparkline :vals="spark" />
       <p v-if="historyError" class="notice bad">{{ historyError }} <button class="btn" @click="loadDetails">{{ t('Retry loading') }}</button></p>
       <details class="rating-history"><summary>{{ t('Rating measurements') }} · {{ history.length }}</summary>
         <div class="toolbar"><label>{{ t('From date and time') }}<input v-model="historyFrom" type="datetime-local" :max="historyTo || undefined" /></label><label>{{ t('To date and time') }}<input v-model="historyTo" type="datetime-local" :min="historyFrom || undefined" /></label><button v-if="historyFrom || historyTo" class="btn" @click="clearHistoryRange">{{ t('Reset period') }}</button></div>

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 Object.defineProperty(globalThis, 'navigator', { value: { language: 'en', languages: ['en'] }, configurable: true })
 const stored = new Map()
 globalThis.localStorage = { getItem:k=>stored.get(k), setItem:(k,v)=>stored.set(k,v), removeItem:k=>stored.delete(k) }
-const { auth, login, logout, can, getToken, api, retrySession } = await import('../src/api.js')
+const { auth, login, logout, can, getToken, api, retrySession, initSession } = await import('../src/api.js')
 const response = (data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}})
 
 test('typed token grants no rights until validated; remember is opt-in', async()=>{
@@ -55,4 +55,41 @@ test('save sends the exact revision and preserves full body', async()=>{
   await api.put('/config/providers',body,{'If-Match':'rev'})
   assert.equal(sent.headers['If-Match'],'rev');assert.equal(sent.url,'/api/config/providers')
   assert.deepEqual(JSON.parse(sent.body),body)
+})
+test('timeout or connection error while reading body is not masked as unrecognised response', async()=>{
+  globalThis.fetch=async(_url,opts)=>({
+    ok:true, status:200,
+    json:()=>new Promise((_res,rej)=>opts.signal.addEventListener('abort',()=>rej(Object.assign(new Error('aborted'),{name:'AbortError'}))))
+  })
+  await assert.rejects(api.get('/data',{timeout:10}),/12 seconds/)
+  globalThis.fetch=async()=>({ ok:true, status:200, json:async()=>{ throw new TypeError('network error') } })
+  await assert.rejects(api.get('/data'),/No connection/)
+  globalThis.fetch=async()=>new Response('<html>bad</html>',{status:200})
+  await assert.rejects(api.get('/data'),/Unrecognised server response/)
+})
+test('external abort rethrows AbortError and initSession keeps epoch with saved token', async()=>{
+  const ctrl=new AbortController()
+  let abortReady
+  globalThis.fetch=async(_url,opts)=>({
+    ok:true, status:200,
+    json:()=>new Promise((_res,rej)=>{
+      const fail=()=>rej(Object.assign(new Error('aborted'),{name:'AbortError'}))
+      if(opts.signal.aborted) return fail()
+      opts.signal.addEventListener('abort',fail,{once:true})
+      abortReady?.()
+    })
+  })
+  const ready=new Promise(r=>{abortReady=r})
+  const p=api.get('/data',{signal:ctrl.signal})
+  await ready
+  ctrl.abort()
+  await assert.rejects(p,e=>e.name==='AbortError')
+
+  globalThis.fetch=async()=>response({capabilities:{edit_config:true}})
+  await login('saved',true)
+  const epochBefore=auth.epoch
+  await initSession()
+  assert.equal(auth.epoch,epochBefore)
+  assert.equal(auth.verified,true)
+  logout()
 })

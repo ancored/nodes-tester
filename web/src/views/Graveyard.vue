@@ -1,6 +1,6 @@
 <script setup>
-import { computed } from 'vue'
-import { useSnapshot } from '../store.js'
+import { computed, ref, watch, onUnmounted } from 'vue'
+import { api, auth } from '../api.js'
 import { dateDM, dur, scoreClass, fixed } from '../format.js'
 import { CAUSES } from '../status.js'
 import DataTable from '../components/DataTable.vue'
@@ -9,8 +9,28 @@ import Sparkline from '../components/Sparkline.vue'
 import { t } from '../i18n.js'
 import HelpButton from '../components/HelpButton.vue'
 
-const s = useSnapshot()
-const rows = computed(() => s.data.graveyard || [])
+const graveyard = ref([]), loading = ref(true), error = ref(''), loaded = ref(false)
+let requestId = 0
+async function load() {
+  const id = ++requestId, epoch = auth.epoch
+  if (!loaded.value) loading.value = true
+  try {
+    const data = await api.get('/graveyard')
+    if (id === requestId && epoch === auth.epoch) {
+      graveyard.value = data.graveyard || []
+      error.value = ''
+      loaded.value = true
+    }
+  } catch (e) {
+    if (id === requestId && epoch === auth.epoch) error.value = e.message
+  } finally {
+    if (id === requestId && epoch === auth.epoch) loading.value = false
+  }
+}
+watch(() => auth.epoch, () => { loaded.value = false; graveyard.value = []; load() }, { immediate: true })
+watch(() => auth.verified, v => { if (v && (!loaded.value || error.value)) load() })
+onUnmounted(() => { requestId++ })
+const rows = computed(() => graveyard.value)
 
 const causeFilters = [{ key: 'cause', title: t('How it left'), get: (r) => CAUSES[r.cause]?.label || r.cause }]
 
@@ -72,8 +92,8 @@ const cols = [
 </script>
 
 <template>
-  <div v-if="s.loading" class="empty">{{ t('Loading…') }}</div>
-  <div v-else-if="s.error && !s.ready" class="empty bad">{{ t('Error: {error}', { error: s.error }) }}</div>
+  <div v-if="loading && !loaded" class="empty">{{ t('Loading…') }}</div>
+  <div v-else-if="error && !loaded" class="empty bad">{{ t('Error: {error}', { error }) }} <button class="btn" @click="load">{{ t('Retry loading') }}</button></div>
   <template v-else>
     <div class="kpis">
       <div v-for="k in kpis" :key="k.label" class="kpi">

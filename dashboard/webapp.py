@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import posixpath
@@ -212,6 +213,27 @@ class App:
 # --- HTTP-сервер поверх App ------------------------------------------------
 
 
+def _accepts_gzip(header: str) -> bool:
+    for item in header.split(","):
+        parts = [p.strip().lower() for p in item.split(";")]
+        if parts[0] != "gzip":
+            continue
+        q = 1.0
+        for param in parts[1:]:
+            if param.startswith("q="):
+                try:
+                    q = float(param[2:])
+                except ValueError:
+                    return False
+        return q > 0
+    return False
+
+
+def _compressible(ctype: str) -> bool:
+    mime = ctype.split(";", 1)[0].strip().lower()
+    return mime.startswith(("application/json", "text/")) or mime == "image/svg+xml"
+
+
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 60                                    # простаивающий keep-alive не держит поток вечно
@@ -227,16 +249,26 @@ class _Handler(BaseHTTPRequestHandler):
             resp = Response.json({"error": f"bad request: {exc}"}, status=400)
         except Exception as exc:                    # noqa: BLE001 — не роняем сервер
             resp = Response.json({"error": f"internal: {exc}"}, status=500)
+        out = resp.body
+        headers = dict(resp.headers)
+        if (method != "HEAD" and len(out) >= 1024
+                and "content-encoding" not in {k.lower() for k in headers}
+                and _compressible(resp.ctype)
+                and _accepts_gzip(self.headers.get("Accept-Encoding") or "")):
+            out = gzip.compress(out, compresslevel=5)
+            headers["Content-Encoding"] = "gzip"
+            vary = headers.get("Vary", "")
+            headers["Vary"] = f"{vary}, Accept-Encoding" if vary else "Accept-Encoding"
         try:
             self.send_response(resp.status)
             self.send_header("Content-Type", resp.ctype)
-            self.send_header("Content-Length", str(len(resp.body)))
+            self.send_header("Content-Length", str(len(out)))
             self.send_header("Cache-Control", "no-store")
-            for name, value in resp.headers.items():
+            for name, value in headers.items():
                 self.send_header(name, value)
             self.end_headers()
             if method != "HEAD":
-                self.wfile.write(resp.body)
+                self.wfile.write(out)
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True            # клиент ушёл раньше ответа
 

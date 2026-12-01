@@ -9,7 +9,7 @@ from __future__ import annotations
 from naming import NODE_KEY_RE
 
 from .api_config import subscription_states
-from .data import collect, node_detail, provider_card
+from .data import collect, collect_graveyard, node_detail, provider_card
 from .webapp import App, HttpError
 
 # Узкий эндпоинт → какие ключи снимка collect() он отдаёт.
@@ -130,6 +130,13 @@ def register(app: App) -> None:
     def api_data(app: App, req):                    # полный агрегат (как раньше)
         return _snapshot(app)
 
+    @app.route("GET", "/api/graveyard", needs_token=not open_read)
+    def api_graveyard(app: App, req):               # архив ушедших нод — по требованию вкладки
+        try:
+            return collect_graveyard(app.cfg)
+        except Exception as exc:                    # noqa: BLE001
+            raise HttpError(500, f"ошибка сбора данных: {exc}") from exc
+
     def _make_slice(name: str, keys: tuple):
         @app.route("GET", f"/api/{name}", needs_token=not open_read)
         def _h(app: App, req, _keys=keys):
@@ -141,4 +148,5 @@ def register(app: App) -> None:
         return _h
 
     for name, keys in _SLICES.items():
-        _make_slice(name, keys)
+        if name != "graveyard":
+            _make_slice(name, keys)

@@ -50,6 +50,8 @@ class IpInfoTest(unittest.TestCase):
         db = os.path.join(tmp, "s.db")
         st = Storage(StorageConfig(path=db))
         try:
+            st._db.execute("INSERT INTO nodes (crc, present) VALUES ('abcd1234', 1)")
+            st._db.commit()
             self.assertEqual(st.ip_info_stale(["1.1.1.1"], 3600), ["1.1.1.1"])
             st.save_ip_info(ipinfo.lookup(["1.1.1.1"], "http://x", session=_Session(ROWS[:1])))
             self.assertEqual(st.ip_info_stale(["1.1.1.1", "2.2.2.2"], 3600), ["2.2.2.2"])

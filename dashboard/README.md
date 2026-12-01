@@ -51,11 +51,11 @@ protection. It shows operational data, and the subscription editor works with th
 | Group | Routes | Purpose |
 |---|---|---|
 | Session | `/api/capabilities`, `/api/session` | server mode and access check |
-| Data | `/api/data`, `/api/rating`, `/api/results` and other slices | reading SQLite and state |
+| Data | `/api/data`, `/api/rating`, `/api/results`, `/api/graveyard` and other slices | reading SQLite and state (`/api/graveyard` loads archived nodes separately from `/api/data`) |
 | Config | `/api/config`, `/api/config/sections`, `/api/config/schema` | reading and atomic writing of `config.json` (subscriptions, groups, tester, pipeline in one file): the whole file by revision or only changed sections; the schema gives the default values for form hints |
 | Form options | `/api/config/subscription-options` | User-Agent options, Happ headers, the installation HWID, names of checks and IP types, built-in regions, subscription state from raw (`sources`) |
 | Groups | `/api/groups`, `/api/nodes/{crc}/groups` | group state (active node or fallback outbound, candidates, reserve); group checks for a node with result times |
-| Card | `/api/nodes/{crc}/score-history`, `/api/nodes/{crc}/details` | rating history; node JSON, the strings for `node_crc` and `cred_crc`, credential paths (details requires the token) |
+| Card | `/api/nodes/{crc}/score-history`, `/api/nodes/{crc}/details` | rating history, node card summary and latest test results; node JSON, the strings for `node_crc` and `cred_crc`, credential paths (details requires the token) |
 | Nodes | `/api/nodes/{crc}/...` | ban, quarantine and lifting restrictions |
 | Switching | `/api/groups/{group}/switch` | manual choice of a candidate; 409 contains `code` and `allowed_groups` |
 | Runner | `/api/status`, `/api/run/tests`, `/api/logs` | state, on-demand testing and the log |
@@ -175,7 +175,7 @@ are hashed and the key check. The rating history shows all saved measurements of
 `webapp.py` implements a small HTTP framework on the Python standard library:
 
 - routes by method and path template;
-- JSON answers and a body size check;
+- JSON answers, `gzip` compression for large text/JSON responses when `Accept-Encoding: gzip` is sent, and a body size check;
 - API authorisation;
 - safe serving of files from `dashboard/static`;
 - SPA fallback only for URLs without an extension.

@@ -50,8 +50,10 @@ class ResultsTest(unittest.TestCase):
         con = sqlite3.connect(":memory:")
         con.row_factory = sqlite3.Row
         con.executescript(_SCHEMA)
+        con.executemany("INSERT INTO nodes (crc, present) VALUES (?, ?)",
+                        [("z", 1), ("y", 1), ("gone", 0)])
         con.executemany("INSERT INTO score_history (ts, crc, score) VALUES (?, ?, ?)",
-                        [(ts, "z", ts) for ts in range(30, 0, -1)] + [(5, "y", 1.25)])
+                        [(ts, "z", ts) for ts in range(30, 0, -1)] + [(5, "y", 1.25), (9, "gone", 50)])
         token = D._connection.set(con)
         try:
             spark = D._score_spark("nodb")
@@ -212,16 +214,69 @@ class LifecycleGraveyardTest(unittest.TestCase):
         x("UPDATE nodes SET title = 'DE old' WHERE crc = 'gone'")
         for crc in ("ok", "gone", "stale"):
             x("INSERT INTO results (ts,crc,test,ok,metrics) VALUES (?,?,?,?,?)",
-              (self.now, crc, "latency", 1, '{"ms": 50}'))
+              (self.now, crc, "latency", 1, '{"ttfb_ms": 50}'))
+        x("INSERT INTO activations (ts,region,crc,tag,reason,score,prev) VALUES (?,?,?,?,?,?,?)",
+          (self.now, "eu", "ok", "ok", "quality", 80, "gone"))
         self.st._db.commit()
-        data = D._collect(SimpleNamespace(storage=_Cfg(self.db)))
+        cfg = SimpleNamespace(storage=_Cfg(self.db), nodes_file="")
+        data = D._collect(cfg)
+        self.assertNotIn("graveyard", data)
         nodes = {n["crc"]: n for n in data["nodes"]}
         self.assertNotIn("gone", nodes)
         self.assertEqual(nodes["new"]["title"], "NL 1")   # собрана конвейером, тестер ещё не сверил
         self.assertIsNone(nodes["ok"]["title"])
         rows = {r["crc"]: r.get("removed") for r in data["results"]["rows"]}
-        self.assertEqual(rows, {"ok": None, "gone": 1})    # ушедшая — для карточки, ключ без ноды — нет
-        self.assertEqual([(g["crc"], g["title"]) for g in data["graveyard"]], [("gone", "DE old")])
+        self.assertEqual(rows, {"ok": None})              # в /api/data только текущие ноды
+        self.assertEqual(data["history"][0]["prev_tag"], "gone")
+        arch = D.collect_graveyard(cfg)
+        self.assertEqual([(g["crc"], g["title"]) for g in arch["graveyard"]], [("gone", "DE old")])
+        detail = D.node_detail(cfg, "gone")
+        self.assertEqual((detail["node"]["crc"], detail["node"]["title"]), ("gone", "DE old"))
+        self.assertEqual(detail["result"]["cells"]["latency"]["ok"], 1)
+        self.assertEqual([s["score"] for s in detail["score_history"]], [0.0, 40.0, 90.0, 60.0])
+        self.assertTrue(any(e["event"] == "removed" for e in detail["events"]))
+
+    def test_graveyard_endpoint_and_http_gzip(self):
+        import gzip
+        import json
+        import threading
+        import urllib.request
+        from dashboard.server import build_app
+        from dashboard.webapp import make_server
+        from tests.helpers import load_test_config, temp_dir
+        cfg = load_test_config(temp_dir(), storage={"path": self.db, "retention": "30d"})
+        # Увеличим ответ > 1 КБ, чтобы сработало сжатие gzip.
+        self.st._db.executemany(
+            "INSERT INTO nodes (crc, tag, provider, protocol, country, present) VALUES (?,?,?,?,?,1)",
+            [(f"n{i:07d}.00000001", f"P-vless-out [n{i:07d}.00000001]", "P", "vless", "nl") for i in range(25)])
+        self.st._db.commit()
+        app = build_app(cfg)
+        r_data = app.handle("GET", "/api/data", {}, b"")
+        self.assertEqual(r_data.status, 200)
+        self.assertNotIn("graveyard", json.loads(r_data.body))
+        r_arch = app.handle("GET", "/api/graveyard", {}, b"")
+        self.assertEqual(r_arch.status, 200)
+        self.assertEqual([g["crc"] for g in json.loads(r_arch.body)["graveyard"]], ["gone"])
+
+        httpd = make_server(app, "127.0.0.1", 0)
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            port = httpd.server_address[1]
+            url = f"http://127.0.0.1:{port}/api/data"
+            req = urllib.request.Request(url, headers={"Accept-Encoding": "gzip, deflate"})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                self.assertEqual(resp.headers.get("Content-Encoding"), "gzip")
+                self.assertIn("Accept-Encoding", resp.headers.get("Vary", ""))
+                body = json.loads(gzip.decompress(resp.read()))
+                self.assertNotIn("graveyard", body)
+            for hdrs in ({}, {"Accept-Encoding": "gzip;q=0"}):
+                with urllib.request.urlopen(urllib.request.Request(url, headers=hdrs), timeout=5) as resp:
+                    self.assertIsNone(resp.headers.get("Content-Encoding"))
+                    self.assertNotIn("graveyard", json.loads(resp.read()))
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
 
     def test_client_groups_from_whnodes(self):
         import json
