@@ -17,17 +17,17 @@ import Presets from './views/Presets.vue'
 import Help from './views/Help.vue'
 // name — имя маршрута и ключ перевода заголовка (t(name)); help — раздел справки страницы (docs/help/<help>.md).
 export const sections = [
-  { path: '/', name: 'Overview', component: Overview, help: 'overview' },
-  { path: '/nodes', name: 'Nodes', component: Control, help: 'nodes#all-nodes' },
-  { path: '/subscriptions', name: 'Subscriptions and build', component: Config, help: 'subscriptions' },
-  { path: '/pipeline', name: 'Pipeline', component: Pipeline, help: 'pipeline' },
-  { path: '/presets', name: 'Rules', component: Presets, help: 'rules' },
-  { path: '/singbox', name: 'sing-box files', component: Singbox, help: 'singbox-files' },
-  { path: '/runs', name: 'Checks', component: Runs, help: 'runs' },
-  { path: '/history', name: 'Switches', component: History, help: 'switches' },
-  { path: '/traffic', name: 'Traffic', component: Traffic, help: 'traffic' },
-  { path: '/config', name: 'Settings', component: Config, help: 'settings' },
-  { path: '/help', name: 'Help', component: Help, help: 'README' },
+  { path: '/', name: 'Overview', component: Overview, help: 'overview', icon: 'overview', group: 'monitor' },
+  { path: '/nodes', name: 'Nodes', component: Control, help: 'nodes#all-nodes', icon: 'nodes', group: 'monitor' },
+  { path: '/runs', name: 'Checks', component: Runs, help: 'runs', icon: 'runs', group: 'monitor' },
+  { path: '/history', name: 'Switches', component: History, help: 'switches', icon: 'switches', group: 'monitor' },
+  { path: '/traffic', name: 'Traffic', component: Traffic, help: 'traffic', icon: 'traffic', group: 'monitor' },
+  { path: '/subscriptions', name: 'Subscriptions and build', component: Config, help: 'subscriptions', icon: 'subscriptions', group: 'manage' },
+  { path: '/presets', name: 'Rules', component: Presets, help: 'rules', icon: 'rules', group: 'manage' },
+  { path: '/pipeline', name: 'Pipeline', component: Pipeline, help: 'pipeline', icon: 'pipeline', group: 'manage' },
+  { path: '/singbox', name: 'sing-box files', component: Singbox, help: 'singbox-files', icon: 'files', group: 'manage' },
+  { path: '/config', name: 'Settings', component: Config, help: 'settings', icon: 'settings', group: 'system' },
+  { path: '/help', name: 'Help', component: Help, help: 'README', icon: 'help', group: 'system' },
 ]
 export const nodeSections = [
   { path: '/nodes', name: 'All nodes', help: 'nodes#all-nodes' },

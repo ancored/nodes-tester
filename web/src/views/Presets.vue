@@ -77,11 +77,9 @@ async function poll() {
     const row = (history.runs || []).find(r => r.id === current.id)
     if (row) Object.assign(current, { status: row.status, started: row.started })
   } catch (e) { error.value = e.message }
-  // Дочитываем журнал и после завершения; при сбое сети опрос продолжается.
   if (run.value === current && (current.status === 'running' || more))
     timer = setTimeout(poll, more && current.status !== 'running' ? 0 : 2000)
 }
-// Последний прогон ветки живёт на сервере: после возврата на страницу подтягиваем его статус и журнал.
 async function restoreRun() {
   if (run.value) return
   const mode = b.value.mode
@@ -101,52 +99,89 @@ onBeforeUnmount(() => clearTimeout(timer))
 </script>
 
 <template>
-  <section class="panel">
-    <h2>{{ t('sing-box rules') }}<HelpButton topic="rules#presets" /></h2>
+  <section v-if="!can('singbox_files')" class="panel">
+    <div class="panel-head">
+      <h2>{{ t('sing-box rules') }}</h2>
+      <HelpButton topic="rules#presets" />
+    </div>
     <p v-if="!auth.verified" class="notice">{{ t('Log in with the administrator token.') }}</p>
-    <p v-else-if="!can('singbox_files')" class="notice">{{ t('The section is available only in the embedded admin panel with a running orchestrator.') }}</p>
+    <p v-else class="notice">{{ t('The section is available only in the embedded admin panel with a running orchestrator.') }}</p>
   </section>
-  <template v-if="can('singbox_files')">
-    <nav class="chips" :aria-label="t('Rules branch')">
-      <RouterLink v-for="(item, key) in BRANCHES" :key="key" class="chip" :class="{ on: branch === key }"
-                  :to="{ path: '/presets', query: key === 'router' ? {} : { branch: key } }">{{ item.title }}</RouterLink>
-    </nav>
+  <template v-else>
+    <div class="toolbar" style="margin-top: 0; justify-content: space-between">
+      <nav class="tabs" style="margin: 0; border-bottom: 0" :aria-label="t('Rules branch')">
+        <RouterLink v-for="(item, key) in BRANCHES" :key="key" class="tab" :class="{ on: branch === key }"
+                    :to="{ path: '/presets', query: key === 'router' ? {} : { branch: key } }">{{ item.title }}</RouterLink>
+      </nav>
+      <HelpButton topic="rules#presets" />
+    </div>
     <p v-if="error" class="notice bad" role="alert">{{ error }}</p>
     <p v-if="loadError" class="notice bad" role="alert">{{ loadError }}</p>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-    <p v-if="branch === 'clients' && !settings" class="notice bad"><Msg :text="t('There is no {file} with the rule set distribution address ({example}): a preset with local rule sets cannot be built for clients.')"><template #file><RouterLink :to="{ path: '/singbox', query: { file: 'clients/settings.json' } }">clients/settings.json</RouterLink></template><template #example><code>{"rules_url": "https://…/"}</code></template></Msg></p>
+    <p v-if="branch === 'clients' && !settings" class="notice bad">
+      <Msg :text="t('There is no {file} with the rule set distribution address ({example}): a preset with local rule sets cannot be built for clients.')">
+        <template #file><RouterLink :to="{ path: '/singbox', query: { file: 'clients/settings.json' } }">clients/settings.json</RouterLink></template>
+        <template #example><code>{"rules_url": "https://…/"}</code></template>
+      </Msg>
+    </p>
     <section class="panel">
-      <h2>{{ t('Presets') }} · {{ b.title }}<HelpButton topic="rules#list" /></h2>
+      <div class="panel-head">
+        <h2>{{ t('Presets') }} · {{ b.title }}</h2>
+        <HelpButton topic="rules#list" />
+      </div>
       <p v-if="!presets.length" class="mut">{{ t('No presets.') }} {{ b.empty }} {{ t('Create a file {file} in “sing-box files”.', { file: b.dir + '<name>.json' }) }}</p>
-      <div v-if="presets.length" class="wrap">
+      <div v-if="presets.length" class="wrap" style="box-shadow: none">
         <table class="responsive-table presets">
           <thead><tr><th class="l">{{ t('On') }}</th><th class="l">{{ t('Preset') }}</th><th>{{ t('Priority') }}</th><th class="l">{{ t('Required groups') }}</th><th class="l">{{ t('File') }}</th></tr></thead>
           <tbody>
             <tr v-for="item in presets" :key="item.name">
-              <td class="l" :data-label="t('On')"><input type="checkbox" :checked="item.enabled" :disabled="busy" :aria-label="t('Enable {title}', { title: item.title })" @change="toggle(item, $event.target.checked)" /></td>
-              <td class="l" :data-label="t('Preset')"><b>{{ item.title }}</b><small v-if="item.description" class="cell-note">{{ item.description }}</small></td>
-              <td :data-label="t('Priority')">{{ item.priority }}<small v-for="(value, path) in item.priorities" :key="path" class="cell-note">{{ path }} {{ value }}</small></td>
+              <td class="l" :data-label="t('On')">
+                <input type="checkbox" class="toggle" :checked="item.enabled" :disabled="busy" :aria-label="t('Enable {title}', { title: item.title })" @change="toggle(item, $event.target.checked)" />
+              </td>
+              <td class="l" :data-label="t('Preset')">
+                <b>{{ item.title }}</b>
+                <small v-if="item.description" class="cell-note">{{ item.description }}</small>
+              </td>
+              <td :data-label="t('Priority')">
+                <span class="mono">{{ item.priority }}</span>
+                <small v-for="(value, path) in item.priorities" :key="path" class="cell-note">{{ path }} {{ value }}</small>
+              </td>
               <td class="l" :data-label="t('Required groups')">
-                <template v-if="item.requires.groups.length">{{ item.requires.groups.join(', ') }}<small v-if="item.missing_groups?.length" class="cell-note bad">{{ t('missing in {file}', { file: b.nodes }) }}: {{ item.missing_groups.join(', ') }}</small></template>
+                <template v-if="item.requires.groups.length">
+                  {{ item.requires.groups.join(', ') }}
+                  <span v-if="item.missing_groups?.length" class="pill pill-bad" style="margin-left: 6px">
+                    {{ t('missing in {file}', { file: b.nodes }) }}: {{ item.missing_groups.join(', ') }}
+                  </span>
+                </template>
                 <span v-else class="mut">—</span>
               </td>
-              <td class="l" :data-label="t('File')"><RouterLink :to="{ path: '/singbox', query: { file: item.path } }">{{ item.name }}</RouterLink></td>
+              <td class="l" :data-label="t('File')">
+                <RouterLink :to="{ path: '/singbox', query: { file: item.path } }" class="mono">{{ item.name }}</RouterLink>
+              </td>
             </tr>
           </tbody>
         </table>
       </div>
-      <p v-if="presets.some(p => p.missing_groups?.length)" class="notice bad">{{ t('Missing groups are enabled in “Subscriptions and build” → “Build parameters”.') }}</p>
-      <p class="mut">{{ t('Groups in the current {file}: {groups}.', { file: b.nodes, groups: groups ? groups.join(', ') : t('unknown') }) }}</p>
-      <p v-if="branch === 'clients'" class="mut">{{ t('Clients: {clients}.', { clients: clients.length ? clients.join(', ') : t('none') }) }} <RouterLink to="/subscriptions">{{ t('The list and links are in “Subscriptions and build” → “Clients”.') }}</RouterLink></p>
+      <p v-if="presets.some(p => p.missing_groups?.length)" class="notice bad" style="margin-top: 10px">{{ t('Missing groups are enabled in “Subscriptions and build” → “Build parameters”.') }}</p>
+      <p class="cell-note" style="margin-top: 10px">{{ t('Groups in the current {file}: {groups}.', { file: b.nodes, groups: groups ? groups.join(', ') : t('unknown') }) }}</p>
+      <p v-if="branch === 'clients'" class="cell-note">{{ t('Clients: {clients}.', { clients: clients.length ? clients.join(', ') : t('none') }) }} <RouterLink to="/subscriptions">{{ t('The list and links are in “Subscriptions and build” → “Clients”.') }}</RouterLink></p>
     </section>
+
     <section class="panel">
-      <h2>{{ branch === 'clients' ? t('Client build') : t('Applying') }}<HelpButton :topic="branch === 'clients' ? 'rules#clients' : 'rules#apply'" /></h2>
-      <div class="actions">
-        <button class="btn" :disabled="busy || run?.status === 'running'" @click="launch(true)">{{ b.check }}</button>
-        <button class="btn primary" :disabled="busy || run?.status === 'running'" @click="launch(false)">{{ b.apply }}</button>
+      <div class="panel-head">
+        <h2>{{ branch === 'clients' ? t('Client build') : t('Applying') }}</h2>
+        <div class="actions" style="margin: 0">
+          <button class="btn sm" :disabled="busy || run?.status === 'running'" @click="launch(true)">{{ b.check }}</button>
+          <button class="btn sm primary" :disabled="busy || run?.status === 'running'" @click="launch(false)">{{ b.apply }}</button>
+          <HelpButton :topic="branch === 'clients' ? 'rules#clients' : 'rules#apply'" />
+        </div>
       </div>
       <template v-if="run">
-        <p>{{ run.dry_run ? t('Check') : (branch === 'clients' ? t('Build') : t('Applying')) }}<template v-if="run.started"> · {{ new Date(run.started * 1000).toLocaleString(locale()) }}</template>: <b>{{ statusLabel[run.status] || run.status }}</b> · <RouterLink to="/pipeline">{{ t('history in the “Pipeline”') }}</RouterLink></p>
+        <p style="margin: 0 0 8px">
+          {{ run.dry_run ? t('Check') : (branch === 'clients' ? t('Build') : t('Applying')) }}<template v-if="run.started"> · {{ new Date(run.started * 1000).toLocaleString(locale()) }}</template>:
+          <span class="pill" :class="run.status === 'ok' ? 'pill-good' : run.status === 'running' ? 'pill-accent' : 'pill-bad'">{{ statusLabel[run.status] || run.status }}</span>
+          · <RouterLink to="/pipeline">{{ t('history in the “Pipeline”') }}</RouterLink>
+        </p>
         <pre class="log">{{ log || t('The log is empty…') }}</pre>
       </template>
     </section>
@@ -154,7 +189,6 @@ onBeforeUnmount(() => clearTimeout(timer))
 </template>
 
 <style scoped>
-.presets td { vertical-align: top }
-.actions { display: flex; flex-wrap: wrap; gap: .5rem; margin: .7rem 0 }
-.log { max-height: 26rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem }
+.presets td { vertical-align: top; }
+.log { height: auto; max-height: 24rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>

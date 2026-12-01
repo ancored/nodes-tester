@@ -41,6 +41,8 @@ async function poll() {
     if (!schedule.value) { revision.value = next.revision; setEditor(next.schedule) }
     if (followLive.value && next.current && viewedRun.value !== next.current.id) {
       selectRun(next.current.id)
+    } else if (!next.current && !viewedRun.value && runs.value.length) {
+      selectRun(runs.value[0].id)
     }
     if (viewedRun.value) await readLog()
   } catch (e) { pollError.value = e.message }
@@ -100,6 +102,12 @@ function showRun(row) {
   followLive.value = row.id === live.value?.id
   selectRun(row.id); readLog()
 }
+function statusPillClass(st) {
+  if (st === 'ok') return 'pill-good'
+  if (st === 'running') return 'pill-accent'
+  if (['error', 'timeout', 'interrupted'].includes(st)) return 'pill-bad'
+  return 'pill-warn'
+}
 onMounted(async () => { await poll(); if (!disposed) timer = setInterval(poll, 2000) })
 onBeforeUnmount(() => { disposed = true; clearInterval(timer); auth.dirty = false })
 onBeforeRouteLeave(() => !dirty.value || window.confirm(t('Discard the unsaved schedule?')))
@@ -107,31 +115,40 @@ onBeforeRouteLeave(() => !dirty.value || window.confirm(t('Discard the unsaved s
 
 <template>
   <section class="panel">
-    <h2>{{ t('Update pipeline') }}<HelpButton topic="pipeline#run" /></h2>
+    <div class="panel-head">
+      <h2>{{ t('Update pipeline') }}</h2>
+      <div style="display: inline-flex; align-items: center; gap: 8px">
+        <span v-if="can('pipeline')" class="pill" :class="live ? 'pill-accent' : 'pill-mut'" role="status">
+          <span class="status-dot" :class="{ pulse: !!live }"></span>
+          {{ live ? t('Running: {mode} · {action}', { mode: modeLabel[live.mode] || live.mode, action: live.dry_run ? t('check') : t('apply') }) : t('The pipeline is not running now') }}
+        </span>
+        <HelpButton topic="pipeline#run" />
+      </div>
+    </div>
     <p v-if="!auth.verified" class="notice">{{ t('Log in with the administrator token to see the log and control the pipeline.') }}</p>
     <p v-else-if="!can('pipeline')" class="notice">{{ t('Control is unavailable: it needs a running tester with an admin token and the nodes-tester command in PATH.') }}</p>
     <template v-if="can('pipeline')">
       <p v-if="error" class="notice bad" role="alert">{{ error }}</p>
       <p v-if="pollError" class="notice bad" role="alert">{{ pollError }}. {{ t('Polling will be retried automatically.') }}</p>
       <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-      <div v-for="mode in ['router', 'clients']" :key="mode" class="panel">
-        <h3>{{ mode === 'router' ? t('Router') : t('Clients') }}</h3>
-        <p>{{ t('Next run: {time}', { time: state?.next_run?.[mode] ? when(state.next_run[mode]) : t('not scheduled') }) }}</p>
-        <div class="actions">
-          <button class="btn" :disabled="busy || !!live" @click="launch(mode, true)">{{ t('Check (dry run)') }}</button>
-          <button class="btn" :disabled="busy || !!live" @click="launch(mode, false)">{{ t('Apply') }}</button>
+      <div class="grid2" style="margin-bottom: 14px">
+        <div v-for="mode in ['router', 'clients']" :key="mode" class="panel-subtle" style="margin: 0">
+          <div class="panel-head" style="margin-bottom: 6px">
+            <h3>{{ mode === 'router' ? t('Router') : t('Clients') }}</h3>
+          </div>
+          <p class="field-note" style="margin: 0 0 10px">{{ t('Next run: {time}', { time: state?.next_run?.[mode] ? when(state.next_run[mode]) : t('not scheduled') }) }}</p>
+          <div class="actions" style="margin: 0">
+            <button class="btn sm" :disabled="busy || !!live" @click="launch(mode, true)">{{ t('Check (dry run)') }}</button>
+            <button class="btn sm primary" :disabled="busy || !!live" @click="launch(mode, false)">{{ t('Apply') }}</button>
+          </div>
         </div>
       </div>
-      <p role="status">{{ live ? t('Running: {mode} · {action}', { mode: modeLabel[live.mode] || live.mode, action: live.dry_run ? t('check') : t('apply') }) : t('The pipeline is not running now') }}</p>
-      <div class="toolbar">
-        <h3>{{ t('Log') }}</h3><HelpButton topic="pipeline#log" />
-        <button v-if="live && viewedRun !== live.id" class="btn" @click="showRun(live)">{{ t('To the current run') }}</button>
+
+      <div class="panel-head" style="margin-top: 6px">
+        <h3>{{ t('History') }}</h3>
+        <HelpButton topic="pipeline#history" />
       </div>
-      <p v-if="selectedRun" class="field-note">{{ when(selectedRun.started) }} · {{ modeLabel[selectedRun.mode] || selectedRun.mode }} · {{ selectedRun.dry_run ? t('check') : t('apply') }} · {{ statusLabel[selectedRun.status] || selectedRun.status }}</p>
-      <p v-if="logError" class="notice bad" role="alert">{{ logError }}. {{ t('Loading the log will be retried automatically.') }}</p>
-      <pre class="log pipeline-log" aria-live="polite">{{ log || (viewedRun ? t('The log is empty so far.') : t('Choose a run from the history.')) }}</pre>
-      <h3>{{ t('History') }}<HelpButton topic="pipeline#history" /></h3>
-      <div v-if="runs.length" class="wrap pipeline-history">
+      <div v-if="runs.length" class="wrap pipeline-history" style="box-shadow: none; margin-bottom: 14px">
         <table class="responsive-table" :aria-label="t('The last 20 pipeline runs')">
           <thead><tr><th class="l">{{ t('Start') }}</th><th class="l">{{ t('Mode') }}</th><th class="l">{{ t('Action') }}</th><th class="l">{{ t('Trigger') }}</th><th class="l">{{ t('Status') }}</th><th class="l">{{ t('Log') }}</th></tr></thead>
           <tbody>
@@ -140,35 +157,60 @@ onBeforeRouteLeave(() => !dirty.value || window.confirm(t('Discard the unsaved s
               <td class="l" :data-label="t('Mode')">{{ modeLabel[row.mode] || row.mode }}</td>
               <td class="l" :data-label="t('Action')">{{ row.dry_run ? t('check') : t('apply') }}</td>
               <td class="l" :data-label="t('Trigger')">{{ triggerLabel[row.trigger] || row.trigger || '—' }}</td>
-              <td class="l" :data-label="t('Status')"><span :class="{ good: row.status === 'ok', bad: ['error', 'timeout', 'interrupted'].includes(row.status) }">{{ statusLabel[row.status] || row.status }}</span></td>
-              <td class="l" :data-label="t('Log')"><button class="btn sm" :aria-pressed="row.id === viewedRun" :aria-label="t('Log of the run at {time}', { time: when(row.started) })" @click="showRun(row)">{{ row.id === viewedRun ? t('Opened') : t('Open') }}</button></td>
+              <td class="l" :data-label="t('Status')">
+                <span class="pill" :class="statusPillClass(row.status)">{{ statusLabel[row.status] || row.status }}</span>
+              </td>
+              <td class="l" :data-label="t('Log')">
+                <button class="btn sm" :aria-pressed="row.id === viewedRun" :aria-label="t('Log of the run at {time}', { time: when(row.started) })" @click="showRun(row)">
+                  {{ row.id === viewedRun ? t('Opened') : t('Open') }}
+                </button>
+              </td>
             </tr>
           </tbody>
         </table>
       </div>
-      <p v-if="!runs.length">{{ t('No runs yet.') }}</p>
+      <p v-else class="mut">{{ t('No runs yet.') }}</p>
+
+      <div class="toolbar" style="margin-top: 8px">
+        <h3 style="margin: 0">{{ t('Log') }}</h3>
+        <HelpButton topic="pipeline#log" />
+        <span v-if="selectedRun" class="pill" :class="statusPillClass(selectedRun.status)">
+          {{ when(selectedRun.started) }} · {{ modeLabel[selectedRun.mode] || selectedRun.mode }} · {{ selectedRun.dry_run ? t('check') : t('apply') }} · {{ statusLabel[selectedRun.status] || selectedRun.status }}
+        </span>
+        <button v-if="live && viewedRun !== live.id" class="btn sm" style="margin-left: auto" @click="showRun(live)">{{ t('To the current run') }}</button>
+      </div>
+      <p v-if="logError" class="notice bad" role="alert">{{ logError }}. {{ t('Loading the log will be retried automatically.') }}</p>
+      <pre class="log pipeline-log" aria-live="polite">{{ log || (viewedRun ? t('The log is empty so far.') : t('Choose a run from the history.')) }}</pre>
     </template>
   </section>
+
   <section v-if="can('pipeline') && schedule" class="panel">
-    <h2>{{ t('Daily schedule') }}<HelpButton topic="pipeline#schedule" /></h2>
-    <div v-for="mode in ['router', 'clients']" :key="mode" class="panel">
-      <label class="check"><input v-model="schedule.jobs[mode].enabled" type="checkbox" @change="edit" /> {{ mode === 'router' ? t('Router') : t('Clients') }}</label>
-      <label>{{ t('Times HH:MM, comma-separated') }} <input v-model="times[mode]" type="text" placeholder="03:00, 15:00" @input="edit" /></label>
+    <div class="panel-head">
+      <h2>{{ t('Daily schedule') }}</h2>
+      <HelpButton topic="pipeline#schedule" />
     </div>
-    <label>{{ t('Run timeout, s') }} <input v-model.number="schedule.timeout" type="number" min="1" max="86400" @input="edit" /></label>
+    <div class="grid2" style="margin-bottom: 12px">
+      <div v-for="mode in ['router', 'clients']" :key="mode" class="panel-subtle" style="margin: 0">
+        <label class="check" style="margin-bottom: 10px">
+          <input v-model="schedule.jobs[mode].enabled" type="checkbox" class="toggle" @change="edit" />
+          <b>{{ mode === 'router' ? t('Router') : t('Clients') }}</b>
+        </label>
+        <label>{{ t('Times HH:MM, comma-separated') }} <input v-model="times[mode]" type="text" placeholder="03:00, 15:00" @input="edit" /></label>
+      </div>
+    </div>
+    <div class="form-grid" style="max-width: 280px">
+      <label>{{ t('Run timeout, s') }} <input v-model.number="schedule.timeout" type="number" min="1" max="86400" @input="edit" /></label>
+    </div>
     <p v-if="conflicted" class="notice bad" role="alert">{{ t('The file changed in another window. Reload the schedule before saving.') }}</p>
-    <div class="actions">
-      <button class="btn" :disabled="!dirty || saving || conflicted" @click="saveSchedule">{{ t('Save schedule') }}</button>
+    <div class="actions" style="margin-bottom: 0">
+      <button class="btn primary" :disabled="!dirty || saving || conflicted" @click="saveSchedule">{{ t('Save schedule') }}</button>
       <button class="btn" @click="reloadSchedule">{{ t('Reload file') }}</button>
     </div>
   </section>
 </template>
 
 <style scoped>
-.pipeline-log { height: 22rem; overflow: auto; overflow-wrap: anywhere }
-.pipeline-history { max-height: 24rem; overflow: auto }
-.pipeline-history tr.selected { background: var(--hover); box-shadow: inset 3px 0 var(--accent) }
-.pipeline-history button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent) }
-.toolbar h3 { margin: 0 }
-.actions { display: flex; flex-wrap: wrap; gap: .5rem }
+.pipeline-log { height: 21rem; overflow: auto; overflow-wrap: anywhere; }
+.pipeline-history { max-height: 20rem; overflow: auto; }
+.pipeline-history button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--accent-bg); }
 </style>
