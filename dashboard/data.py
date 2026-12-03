@@ -26,6 +26,15 @@ _SCORE_SELECT = (
 )
 
 
+def _json_dict(raw) -> dict:
+    """Decode JSON text into a dict, returning {} on empty or invalid input."""
+    try:
+        data = json.loads(raw) if raw else {}
+    except (TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def _node_card(con, crc: str, node, history: list) -> dict:
     """Публичная сводка для карточки ноды (без секретов): статус, последний замер, цепочка, события, переключения, трафик."""
     from nodes_tester.entry import is_ip
@@ -204,10 +213,7 @@ def provider_card(cfg, tag: str, source: "dict | None") -> dict:
                 ai["total"] += 1
                 ai["ok"] += 1 if r["ok"] else 0
             if not r["ok"]:
-                try:
-                    metrics = json.loads(r["metrics"] or "{}")
-                except ValueError:
-                    metrics = {}
+                metrics = _json_dict(r["metrics"])
                 code = cause(r["test"], metrics, r["error"] or "")
                 # Одна причина на ноду: самая ранняя по ходу проверки (связность раньше скорости).
                 if code and (r["crc"] not in failed or r["test"] == "connectivity"):
@@ -460,10 +466,7 @@ def _test_downloads(db: str, cutoff: int) -> dict:
         WHERE ts >= {int(cutoff)} AND test IN ('download', 'heavy_download')""")
     total, count, stamps = 0, 0, []
     for row in rows:
-        try:
-            value = json.loads(row.get("metrics") or "{}").get("downloaded")
-        except (ValueError, AttributeError):
-            continue
+        value = _json_dict(row.get("metrics")).get("downloaded")
         if type(value) is int and value >= 0:
             total += value
             count += 1
@@ -622,10 +625,7 @@ def _whitelist_cell(ok, m: dict) -> dict:
 def _cell(test: str, ok, metrics_json: str, error: str = "") -> dict:
     """Компактное значение теста для ячейки: {v, ok, title?, cause?}. У провала — код
     причины (diagnose.CAUSES), в подсказке — и ошибка sing-box за время теста."""
-    try:
-        m = json.loads(metrics_json) if metrics_json else {}
-    except (TypeError, ValueError):
-        m = {}
+    m = _json_dict(metrics_json)
     cell = _value_cell(test, ok, m, error)
     if not ok:
         from nodes_tester.diagnose import cause
@@ -674,10 +674,7 @@ _IP_KIND = {"hosting": "ДЦ", "mobile": "мобильный", "proxy": "про�
 
 def _ip_type(node: dict, metrics_json: str, ip_info: dict) -> None:
     """Тип выходного IP в строку ноды (ip_type, ip_asn) и в подсказку ячейки connectivity."""
-    try:
-        m = json.loads(metrics_json) if metrics_json else {}
-    except (TypeError, ValueError):
-        return
+    m = _json_dict(metrics_json)
     info = ip_info.get(m.get("exit_ip") or "")
     if not info:
         return

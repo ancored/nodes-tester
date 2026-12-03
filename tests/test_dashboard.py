@@ -295,6 +295,42 @@ class LifecycleGraveyardTest(unittest.TestCase):
         node = next(n for n in data["nodes"] if n["crc"] == "bbbb0002.00000002")
         self.assertEqual((node["provider"], node["client_groups"], node["groups"]), ("WH-SNI", ["whitelist"], []))
 
+    def test_node_detail_connectivity_metrics_and_http(self):
+        import json
+        from dashboard.server import build_app
+        from tests.helpers import load_test_config, temp_dir
+
+        crc = "aaaa1111.bbbb2222"
+        tag = f"P-vless-out [{crc}]"
+        x = self.st._db.execute
+        x("INSERT INTO nodes (crc, tag, provider, protocol, country, server, present, payload) VALUES (?,?,?,?,?,?,1,?)",
+          (crc, tag, "P", "vless", "nl", "198.51.100.1", json.dumps({"type": "vless", "server": "198.51.100.1", "server_port": 443})))
+        x("INSERT INTO results (ts, crc, test, ok, metrics) VALUES (?,?,?,?,?)",
+          (self.now, crc, "connectivity", 1, json.dumps({"exit_ip": "203.0.113.10", "country": "NL"})))
+        x("INSERT INTO ip_info (ip, asn, as_name, isp, org, country, mobile, proxy, hosting, ts) VALUES (?,?,?,?,?,?,?,?,?,?)",
+          ("203.0.113.10", 1136, "KPN", "KPN", "KPN", "NL", 0, 0, 0, self.now))
+        x("INSERT INTO score_history (ts, crc, score) VALUES (?,?,?)", (self.now, crc, 85.0))
+        self.st._db.commit()
+
+        cfg = load_test_config(temp_dir(), storage={"path": self.db, "retention": "30d"}, admin={"token": "secret", "public_read": True})
+        app = build_app(cfg)
+        r_hist = app.handle("GET", f"/api/nodes/{crc}/score-history", {}, b"")
+        self.assertEqual(r_hist.status, 200)
+        hist = json.loads(r_hist.body)
+        self.assertEqual(hist["node"]["exit_ip"], "203.0.113.10")
+        self.assertEqual(hist["result"]["ip_kind"], "residential")
+        self.assertTrue(hist["node"]["route"])
+
+        r_det = app.handle("GET", f"/api/nodes/{crc}/details", {"Authorization": "Bearer secret"}, b"")
+        self.assertEqual(r_det.status, 200)
+        self.assertEqual(json.loads(r_det.body)["fragment"]["tag"], tag)
+
+        for bad_metrics in ("{bad", "null"):
+            x("UPDATE results SET metrics = ? WHERE crc = ? AND test = 'connectivity'", (bad_metrics, crc))
+            self.st._db.commit()
+            detail = D.node_detail(cfg, crc)
+            self.assertEqual(detail["node"]["crc"], crc)
+
 
 if __name__ == "__main__":
     unittest.main()
