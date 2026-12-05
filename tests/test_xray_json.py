@@ -135,6 +135,15 @@ class XrayJsonTest(unittest.TestCase):
         self.assertIsNone(xray_json.configs(text))
         self.assertIsNone(xray_json.configs("[1, 2]"))
 
+    def test_utls_fingerprint_normalized_and_unknown_dropped(self):
+        a = vless_reality("a.example", "1")
+        a["streamSettings"]["realitySettings"]["fingerprint"] = "hellofirefox_120"
+        b = vless_reality("b.example", "1")
+        b["streamSettings"]["realitySettings"]["fingerprint"] = "hellogolang"
+        nodes = parse([config("A", a), config("B", b)])
+        self.assertEqual(nodes[0]["tls"]["utls"], {"enabled": True, "fingerprint": "firefox"})
+        self.assertEqual(nodes[1]["tls"]["utls"], {"enabled": True})
+
 
 if __name__ == "__main__":
     unittest.main()

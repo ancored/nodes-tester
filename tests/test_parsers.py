@@ -15,7 +15,7 @@ sys.path.insert(0, _ROOT)
 
 from naming.crc import node_key  # noqa: E402
 from nodes_fetch.parsers import LinkError, clash, parse_link  # noqa: E402
-from nodes_fetch.parsers._common import split_link  # noqa: E402
+from nodes_fetch.parsers._common import split_link, utls_fingerprint  # noqa: E402
 
 U = "b831381d-6324-4d53-ad4f-8cda48b30811"
 
@@ -67,6 +67,43 @@ class VlessTest(unittest.TestCase):
         node = one(f"vless://{U}@h.com:443?security=reality&pbk=K&sid=None#x")
         self.assertEqual(node["tls"]["utls"], {"enabled": True})
         self.assertNotIn("short_id", node["tls"]["reality"])
+
+    def test_utls_fingerprint(self):
+        for fp in ("android", "chrome", "edge", "firefox", "ios",
+                   "qq", "random", "randomized", "safari", "360"):
+            self.assertEqual(utls_fingerprint(fp), fp)
+        self.assertEqual(utls_fingerprint("Chrome"), "chrome")
+        for raw, expected in (("hellofirefox_120", "firefox"), ("HelloFirefox_120", "firefox"),
+                              ("HelloChrome_Auto", "chrome"), ("chrome_120", "chrome"),
+                              ("chrome120", "chrome"), ("chrome_psk_shuffle", "chrome"),
+                              ("helloandroid_11_okhttp", "android"),
+                              ("hellorandomizedalpn", "randomized"), ("randomizednoalpn", "randomized")):
+            self.assertEqual(utls_fingerprint(raw), expected, raw)
+        for bad in ("hellogolang", "custom", "firefoxed", "none", "", None):
+            self.assertIsNone(utls_fingerprint(bad), bad)
+
+        reality = f"vless://{U}@h.com:443?security=reality&pbk=K"
+        self.assertEqual(one(reality + "&fp=hellofirefox_120#x")["tls"]["utls"],
+                         {"enabled": True, "fingerprint": "firefox"})
+        self.assertEqual(one(reality + "&fp=firefox#x")["tls"]["utls"],
+                         {"enabled": True, "fingerprint": "firefox"})
+        for bad_fp in ("hellogolang", "none"):
+            self.assertEqual(one(f"{reality}&fp={bad_fp}#x")["tls"]["utls"], {"enabled": True})
+        self.assertNotIn("utls", one(f"vless://{U}@h.com:443?security=tls&fp=hellogolang#x")["tls"])
+        self.assertEqual(one("trojan://pw@h.com:443?fp=hellofirefox_120#x")["tls"]["utls"],
+                         {"enabled": True, "fingerprint": "firefox"})
+        vm = VmessTest()
+        self.assertEqual(one(vm.link(fp="hellofirefox_120"))["tls"]["utls"],
+                         {"enabled": True, "fingerprint": "firefox"})
+        self.assertNotIn("utls", one(vm.link(fp="hellogolang"))["tls"])
+        cl_ok = clash.convert({"type": "vless", "name": "n", "server": "h.com", "port": 443,
+                               "uuid": U, "tls": True, "client-fingerprint": "hellofirefox_120"})
+        cl_bad = clash.convert({"type": "ss", "name": "n", "server": "h.com", "port": 443,
+                                "cipher": "aes-128-gcm", "password": "pw", "plugin": "shadow-tls",
+                                "client-fingerprint": "hellogolang",
+                                "plugin-opts": {"host": "w.com", "password": "sp"}})
+        self.assertEqual(cl_ok["tls"]["utls"], {"enabled": True, "fingerprint": "firefox"})
+        self.assertNotIn("utls", cl_bad[1]["tls"])
 
     def test_flow(self):
         self.assertEqual(one("vless://u@h.com:443?security=tls&flow=xtls-rprx-vision-udp443#x")["flow"],

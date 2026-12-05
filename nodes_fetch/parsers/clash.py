@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from ._common import vless_flow
+from ._common import utls_fingerprint, vless_flow
 from .ss import METHOD_ALIASES
 
 
@@ -21,8 +21,9 @@ def _tls(proxy, *, always=False, sni_key="servername"):
         tls["server_name"] = sni
     if proxy.get("alpn"):
         tls["alpn"] = list(proxy["alpn"])
-    if proxy.get("client-fingerprint"):
-        tls["utls"] = {"enabled": True, "fingerprint": proxy["client-fingerprint"]}
+    fp = utls_fingerprint(proxy.get("client-fingerprint"))
+    if fp:
+        tls["utls"] = {"enabled": True, "fingerprint": fp}
     reality = proxy.get("reality-opts")
     if reality:
         tls["reality"] = {"enabled": True, "public_key": reality.get("public-key")}
@@ -146,8 +147,9 @@ def _shadow_tls(p, node):
                 "server": node.pop("server"), "server_port": node.pop("server_port"),
                 "version": int(opts.get("version", 2)), "password": opts.get("password", ""),
                 "tls": {"enabled": True, "server_name": opts.get("host", "")}}
-    if p.get("client-fingerprint"):
-        tls_node["tls"]["utls"] = {"enabled": True, "fingerprint": p["client-fingerprint"]}
+    fp = utls_fingerprint(p.get("client-fingerprint"))
+    if fp:
+        tls_node["tls"]["utls"] = {"enabled": True, "fingerprint": fp}
     node["detour"] = tls_node["tag"]
     return [node, tls_node]
 

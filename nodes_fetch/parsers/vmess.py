@@ -11,7 +11,7 @@ import json
 from urllib.parse import unquote
 
 from ._common import (LinkError, b64text, csv, is_true, none_like, split_hostport, split_link,
-                      to_port, ws_transport)
+                      to_port, utls_fingerprint, ws_transport)
 
 _CIPHERS = {"auto", "none", "zero", "aes-128-gcm", "chacha20-poly1305", "aes-128-ctr"}
 
@@ -37,8 +37,9 @@ def _from_json(item: dict, name: str):
                "server_name": sni}
         if not none_like(item.get("alpn")):
             tls["alpn"] = csv(item["alpn"])
-        if not none_like(item.get("fp")):
-            tls["utls"] = {"enabled": True, "fingerprint": item["fp"]}
+        fp = utls_fingerprint(item.get("fp"))
+        if fp:
+            tls["utls"] = {"enabled": True, "fingerprint": fp}
         node["tls"] = tls
     header = str(item.get("type") or "none").lower()
     if net in ("h2", "http") or (net == "tcp" and header == "http"):

@@ -130,6 +130,36 @@ def vless_flow(value) -> str | None:
     raise LinkError(f"flow {value!r} не поддерживается")
 
 
+_UTLS_FINGERPRINTS = frozenset({
+    "chrome", "firefox", "edge", "safari", "360", "qq", "ios", "android",
+    "random", "randomized",
+})
+_UTLS_PREFIXES = (
+    "randomized", "random", "chrome", "firefox", "edge", "safari",
+    "360", "qq", "ios", "android",
+)
+
+
+def utls_fingerprint(value) -> str | None:
+    """Отпечаток uTLS для sing-box: известные как есть; версионные и Go-имена
+    (HelloFirefox_120, chrome_120, randomizedalpn) → базовый профиль; неизвестные → None."""
+    if none_like(value):
+        return None
+    fp = str(value).strip().lower()
+    if fp in _UTLS_FINGERPRINTS:
+        return fp
+    if fp.startswith("hello"):
+        fp = fp[5:]
+        if fp in _UTLS_FINGERPRINTS:
+            return fp
+    for base in _UTLS_PREFIXES:
+        if fp.startswith(base):
+            rest = fp[len(base):]
+            if rest[:1] in ("_", "-") or rest.isdigit() or base == "randomized":
+                return base
+    return None
+
+
 def tls_block(params: dict, *, server_name: str = "", insecure: bool = False) -> dict:
     """tls-объект sing-box из типовых параметров ссылки (sni/peer, alpn, fp, allowInsecure)."""
     sni = params.get("sni") or params.get("peer") or server_name
@@ -139,8 +169,9 @@ def tls_block(params: dict, *, server_name: str = "", insecure: bool = False) ->
            "server_name": "" if none_like(sni) else sni}
     if not none_like(params.get("alpn")):
         tls["alpn"] = csv(params["alpn"])
-    if not none_like(params.get("fp")):
-        tls["utls"] = {"enabled": True, "fingerprint": params["fp"]}
+    fp = utls_fingerprint(params.get("fp"))
+    if fp:
+        tls["utls"] = {"enabled": True, "fingerprint": fp}
     return tls
 
 

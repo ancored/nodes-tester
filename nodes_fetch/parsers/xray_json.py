@@ -14,8 +14,8 @@ from __future__ import annotations
 import json
 from collections import Counter
 
-from ._common import (LinkError, add_reality, none_like, vless_flow, ws_transport,
-                      xhttp_transport)
+from ._common import (LinkError, add_reality, none_like, utls_fingerprint, vless_flow,
+                      ws_transport, xhttp_transport)
 from .ss import METHOD_ALIASES
 
 _SKIP_PROTOCOLS = {"freedom", "blackhole", "dns", "loopback"}
@@ -49,8 +49,9 @@ def _tls(stream, server):
            "server_name": "" if none_like(sni) else sni}
     if opts.get("alpn"):
         tls["alpn"] = list(opts["alpn"])
-    if opts.get("fingerprint"):
-        tls["utls"] = {"enabled": True, "fingerprint": opts["fingerprint"]}
+    fp = utls_fingerprint(opts.get("fingerprint"))
+    if fp:
+        tls["utls"] = {"enabled": True, "fingerprint": fp}
     if security == "reality":
         add_reality(tls, {"pbk": opts.get("publicKey"), "sid": opts.get("shortId")})
     return tls

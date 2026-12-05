@@ -44,8 +44,6 @@ def parse(text: str):
         node["tls"] = tls_block(p)
         if security == "reality" or p.get("pbk"):
             add_reality(node["tls"], p)
-            if p.get("fp"):
-                node["tls"]["utls"]["fingerprint"] = p["fp"]
 
     if kind == "ws" or (not kind and p.get("obfs") == "websocket"):
         host = p.get("host") or p.get("obfsParam") or p.get("sni") or ""
