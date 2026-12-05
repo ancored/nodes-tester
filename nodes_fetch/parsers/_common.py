@@ -202,11 +202,14 @@ _XHTTP_RANGE = {"scMaxEachPostBytes": "sc_max_each_post_bytes",
                 "scMinPostsIntervalMs": "sc_min_posts_interval_ms"}
 _XHTTP_FLAGS = {"noGRPCHeader": "no_grpc_header", "xPaddingObfsMode": "x_padding_obfs_mode"}
 # xmux у части провайдеров приходит в camelCase; ядро знает только snake_case.
+# keepAlivePeriod / keep_alive_period — встречающиеся у провайдеров варианты hKeepAlivePeriod.
 _XMUX_KEYS = {
     "cMaxReuseTimes": "c_max_reuse_times", "maxConcurrency": "max_concurrency",
     "maxConnections": "max_connections", "hKeepAlivePeriod": "h_keep_alive_period",
+    "keepAlivePeriod": "h_keep_alive_period", "keep_alive_period": "h_keep_alive_period",
     "hMaxRequestTimes": "h_max_request_times", "hMaxReusableSecs": "h_max_reusable_secs",
 }
+_XMUX_VALID = frozenset(_XMUX_KEYS.values())
 
 
 def xhttp_range(value) -> str:
@@ -259,6 +262,8 @@ def xhttp_transport(params: dict) -> dict:
     raw_xmux = opts.get("xmux")
     for key, value in (raw_xmux.items() if isinstance(raw_xmux, dict) else ()):
         key = _XMUX_KEYS.get(key, key)
+        if key not in _XMUX_VALID or value in (None, ""):
+            continue
         if key == "h_keep_alive_period":
             try:
                 xmux[key] = _keepalive(value)

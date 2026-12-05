@@ -151,6 +151,35 @@ class XhttpVlessTest(unittest.TestCase):
         node = vless.parse(link)
         self.assertEqual(node["transport"]["xmux"], {"h_keep_alive_period": -1})
 
+    def test_xmux_keep_alive_period_alias(self):
+        link = self._xhttp_extra_link({"xmux": {
+            "max_concurrency": "1-1", "max_connections": "0-0",
+            "c_max_reuse_times": "0-0", "h_max_request_times": "600-900",
+            "h_max_reusable_secs": "1800-3000", "keepAlivePeriod": "15-15"}})
+        xmux = vless.parse(link)["transport"]["xmux"]
+        self.assertEqual(xmux, {
+            "max_concurrency": "1-1", "max_connections": "0-0",
+            "c_max_reuse_times": "0-0", "h_max_request_times": "600-900",
+            "h_max_reusable_secs": "1800-3000", "h_keep_alive_period": 15})
+        self.assertIs(type(xmux["h_keep_alive_period"]), int)
+        self.assertEqual(
+            vless.parse(self._xhttp_extra_link({"xmux": {"keepAlivePeriod": 30}}))["transport"]["xmux"],
+            {"h_keep_alive_period": 30})
+        self.assertEqual(
+            vless.parse(self._xhttp_extra_link({"xmux": {"keepAlivePeriod": -1}}))["transport"]["xmux"],
+            {"h_keep_alive_period": -1})
+        self.assertEqual(
+            vless.parse(self._xhttp_extra_link({"xmux": {"keep_alive_period": "15-30"}}))["transport"]["xmux"],
+            {"h_keep_alive_period": 15})
+
+    def test_xmux_unknown_and_empty_fields_dropped(self):
+        link = self._xhttp_extra_link({"xmux": {
+            "maxConcurrency": "1-2", "unknownField": "5-5",
+            "maxConnections": "", "cMaxReuseTimes": None}})
+        self.assertEqual(vless.parse(link)["transport"]["xmux"], {"max_concurrency": "1-2"})
+        only_unknown = vless.parse(self._xhttp_extra_link({"xmux": {"unknownOnly": 1}}))
+        self.assertNotIn("xmux", only_unknown["transport"])
+
     def test_encryption_passthrough(self):
         link = ("vless://c59e@host.example:443?type=xhttp&path=%2F"
                 "&encryption=mlkem768x25519plus.native.0rtt.KEY")
