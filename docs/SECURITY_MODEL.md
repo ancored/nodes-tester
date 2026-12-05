@@ -9,6 +9,13 @@ which both local network devices and remote clients go out. nodes-tester does no
 rules for the user: they live in the sing-box base and presets (see [config assembly](CONFIG_ASSEMBLY.md)).
 The document explains what the setup protects against, which assumptions it relies on and what stays open.
 
+The setup defends against two kinds of threat. The provider's DPI (TSPU in Russia) blocks the transport —
+node addresses and protocols; that is a background the system survives on its own reserves, a lost node is
+replaced in seconds. The AI services' anti-fraud blocks the account by what it sees at the exit — the IP
+class, its country, whether it changes and how many accounts share it; a banned account is not renewable.
+That is why the exit is now protected as carefully as the node addresses once were, and why this threat is
+the defining one.
+
 The examples use `192.168.1.0/24` for the LAN, `eth0` for the LAN and `eth1` for the WAN. Put in your own values.
 
 ## Topology
@@ -40,6 +47,12 @@ OpenWrt router + sing-box (TUN, auto_route/auto_redirect)  ◄── LAN devices
 The starting principle: foreign nodes are an expendable resource. Their addresses “burn” if they are exposed
 to blocking systems, so access to them is given only to trusted sources, and everything
 unknown goes directly.
+
+AI-service accounts, unlike nodes, are not expendable. The anti-fraud of AI services (OpenAI, Anthropic,
+Google, Perplexity, Grok) bans an account by the exit it sees: a data-centre or changing address is a proxy
+signal, and many accounts behind one address link them together — one ban takes the rest. The exit is
+therefore governed by two rules at once: an account should always see the same, stable, residential-class
+address, and different accounts or harnesses should see different addresses so they cannot be linked.
 
 | Traffic source | Trust | Where it goes |
 |---|---|---|
@@ -91,8 +104,10 @@ unknown goes directly.
 
 While sing-box runs, the trusted LAN traffic is captured before forwarding (TCP by redirect, UDP by
 TUN). When sing-box stops, restarts or crashes, it removes its rules, and the same traffic would go
-directly through the provider with the real IP. The kill switch closes this window: a separate
-nftables table, loaded before the network, forbids forwarding the trusted segment and all IPv6 from the LAN to the WAN.
+directly through the provider with the real IP. The same window would leak the real IP to an AI service and
+get the account banned, so the kill switch protects the accounts as much as the blocked services. It closes
+this window: a separate nftables table, loaded before the network, forbids forwarding the trusted segment and
+all IPv6 from the LAN to the WAN.
 
 `/etc/killswitch.nft`:
 
@@ -145,8 +160,12 @@ chmod +x /etc/init.d/killswitch
   conntrack entry of that pair has no capture mark: the replies of the device go straight to the WAN, past
   sing-box. For the trusted segment the kill switch rejects them (DHT, WebRTC), so it works in normal
   operation too, not only while sing-box restarts.
-- Remote clients are protected on their own devices: on Android with “Always-on VPN” and “Block
-  connections without VPN”.
+- Clients are protected on their own devices: on Android with “Always-on VPN” and “Block connections
+  without VPN”; on a Windows laptop with [`scripts/windows/killswitch.ps1`](../scripts/windows/killswitch.ps1)
+  (`on`/`off`/`status`, as administrator): the outgoing firewall policy is Block, allowed are the sing-box
+  core (in the GUI, the `sing-box-daemon` service), the TUN adapter, DHCP and the local subnet except DNS;
+  other allowing outgoing rules are disabled while it is on, `off` brings them back. While the core is not
+  running there is no network; a guest Wi-Fi login page opens only after `off`.
 
 ## Threats and responses
 
@@ -165,13 +184,15 @@ The danger is rated by the consequences for the user, not by probability:
 | Apps of Russian services compare their visible IP with the IP of other requests and report a VPN | medium | on clients such apps go `direct` entirely (a rule by `package_name` above the node rules): all their requests come from one IP, there is no mismatch |
 | Apps collect the list of installed programs, including VPN clients | medium | on Android such apps are installed into an isolated profile (Knox, work profile) without a VPN client; the VPN of the main profile does not cover it, the traffic reaches the router “bare” from the untrusted pool and goes `direct`: this is expected, not a leak |
 | An app excluded from the VPN (per-app proxy or an isolated profile) binds its socket to `tun0` (`SO_BINDTODEVICE`) and goes out through the tunnel; Android does not tell sing-box the owner (`INVALID_UID`), the `package_name` rule does not match, and the traffic would go to `final` with the node IP | medium; very high if the traffic must not leave with the real IP | the first client rule sends a connection without a determined package → `direct-out`: `{"package_name_regex": [".*"], "invert": true, "outbound": "direct-out"}`. Not `reject`: it does not hide the fact of a VPN; what matters is not to show the node IP and an address mismatch. The same connections to AI services → `reject` (`sniff` stands before these rules): they must not see the direct IP either. It needs a client that determines the package of connections, otherwise all traffic goes directly; enable it after checking on the particular device. The “Block connections without VPN” mode takes the network away from excluded apps entirely |
-| The client tunnel went down, and traffic to a blocked or geo-dependent service went directly with the real IP | very high | on Android, “Always-on VPN” and “Block connections without VPN”; on a laptop, a local kill switch with the firewall (not implemented yet, see below) |
-| A service blocks or limits access by the exit country (AI services, Google) | very high | a separate node group checked “through the eyes of the service” (Google, OpenAI, Claude), without a mismatch of the exit IP country by the database and with priority for residential and mobile IPs, AI zone presets; see [`nodes_tester`](../nodes_tester/README.md) and the presets in [`config/singbox/presets`](../config/singbox/presets) |
+| The client tunnel went down, and traffic to a blocked or geo-dependent service went directly with the real IP | very high | on Android, “Always-on VPN” and “Block connections without VPN”; on a laptop, the firewall kill switch (see the Kill switch section) |
+| A service blocks or limits access by the exit — the country, the IP class, or a changing address (AI services, Google) | very high | a separate node group checked “through the eyes of the service” (Google, OpenAI, Claude): the exit country must not mismatch the database, residential and mobile IPs come first, and the address is stable; AI zone presets; see [`nodes_tester`](../nodes_tester/README.md) and the presets in [`config/singbox/presets`](../config/singbox/presets) |
+| Several accounts or harnesses go out through the same address, and the anti-fraud links them — one ban takes the rest | very high | a separate, stable exit per class of use and per account/harness: a dedicated residential exit for the AI traffic, and the traffic of a separate Windows profile (a harness) is routed by its user SID through its own sing-box entry to its own exit, so its address does not cross the main one |
 | A whole protocol or transport is blocked | medium | nodes of different protocols and providers in shared groups; clients enter the router through two inbounds with different transports (naive, vless+reality) |
 | Separate billing of foreign traffic by the client's provider | medium | the client sends into the tunnel only what needs a proxy, and the tunnel goes to the home (Russian) IP; the router takes the traffic out to a foreign node |
 | The client entry point is blocked by traffic symmetry: an intermediate multi-hop VPN node in Russia sends out as much as it receives | very high | clients enter their own home router, not an intermediate node: their traffic is mixed with the regular home traffic, so the incoming and outgoing volumes do not match |
 | QUIC is not sniffed, the domain is not detected, the flow goes to `final` past the zone | medium; very high for a sensitive zone | UDP/443 to the domains and IP sets of the zone → `reject`, the client falls back to TCP. OpenAI lives on Cloudflare addresses, and a flow without a domain cannot be told from other Cloudflare sites: UDP/443 to all Cloudflare addresses (the `geoip-cloudflare` set: the official ranges and the other networks of its AS) → `reject`, otherwise the service sees TCP from one exit and QUIC from another at the same time |
 | ECH hides the real domain: `sniff` sees only the outer name (`cloudflare-ech.com`), domain rules do not match, and the flow goes by IP past its zone or directly | very high | DNS does not return HTTPS records, where the ECH keys come from, and connections with the outer name `cloudflare-ech.com` → `reject` (the `block-ech` preset); a browser with its own DoH can still get the keys |
+| A page or app reads the real IP through WebRTC/STUN (the browser reaches a STUN server directly, or media takes a path the zone rules do not see) | very high | STUN of the browsers is routed through the tunnel (`protocol: stun` → `global-out`), so the peer learns the node IP, and the WebRTC media follows the same path the STUN opened |
 | A subscription gives a node whose server is the router itself (`0.0.0.0`, loopback) | low | `nodes_config` drops such nodes; private addresses stay: the connections of nodes go to the WAN, and such a node just does not answer |
 | Sites are unavailable from foreign IPs (Russian, Belarusian) | very high | RU and BY `geosite`/`geoip` → `direct-out` |
 | Torrents, RDP, video calls through nodes: load, complaints to the node provider, latency | medium | `protocol: bittorrent/rdp`, tracker and video call sets → `direct-out` |
@@ -186,7 +207,8 @@ Research the app-side and regulatory threats are taken from:
 [RKS Global — VPN Detection](https://rks.global/ru/research/vpn-detection/),
 [an audit of Russian Android apps](https://habr.com/ru/amp/publications/1081580/),
 [an analysis of MAX](https://habr.com/ru/articles/1006666/),
-[billing of foreign traffic (The Moscow Times, 23.09.2026)](https://ru.themoscowtimes.com/2026/09/23/posle-viborov-v-dumu-vlasti-poruchili-vvesti-dlya-rossiyan-platu-za-vihod-v-mirovoi-internet-a206769).
+[billing of foreign traffic (The Moscow Times, 23.09.2026)](https://ru.themoscowtimes.com/2026/09/23/posle-viborov-v-dumu-vlasti-poruchili-vvesti-dlya-rossiyan-platu-za-vihod-v-mirovoi-internet-a206769),
+[how TSPU blocking accelerated in 2026 (Habr)](https://habr.com/ru/articles/1114822/).
 
 ## What the setup does not cover
 
@@ -218,11 +240,13 @@ Research the app-side and regulatory threats are taken from:
 - **Client config distribution** by secret tokens is protected only by the token length and TLS; a leaked
   link gives the full client config. The tokens live in `config.json` (`clients`); a new token or a disabled client
   revokes the old link at the next client build. Keep the web server access log off: it would collect the tokens.
-- **Laptop kill switch.** The Windows counterpart of the Android “Block connections without VPN” is
-  [`scripts/windows/killswitch.ps1`](../scripts/windows/killswitch.ps1) (`on`/`off`/`status`, as administrator):
-  the outgoing firewall policy is Block, allowed are the sing-box core (in the GUI, the `sing-box-daemon` service), the TUN adapter,
-  DHCP and the local subnet except DNS; other allowing outgoing rules are disabled for the time being, `off`
-  brings them back. While the core is not running there is no network; a guest Wi-Fi login page opens only after `off`.
+- **Device and browser fingerprinting.** Anti-fraud also reads the browser and TLS fingerprint and the
+  behaviour (request patterns, device attributes), which sing-box does not see and cannot hide. The setup
+  closes the network layer only: the exit address, its class and country, and the real-IP leaks.
+- **Per-user isolation on Windows.** The traffic of a separate profile is split by the user SID, which covers
+  its TCP and UDP. The system DNS (`Dnscache`, runs as `NETWORK SERVICE`) and ICMP are not attributed to a
+  user and stay shared with the main profile, so browsers in the isolated profile should use their built-in
+  DoH.
 
 ## Core and operations
 
