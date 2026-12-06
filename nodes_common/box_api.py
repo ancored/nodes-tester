@@ -9,7 +9,7 @@
 Командная строка (для скриптов роутера):
 
     python3 -m nodes_common.box_api health --config /etc/sing-box/config.json \
-        --group failsafe-out [--wait 60]
+        --group failsafe-out [--wait 90]
 """
 
 from __future__ import annotations
@@ -334,22 +334,30 @@ def group_delay(api: BoxApi, group: str, since: int) -> int | None:
     raise BoxApiError(f"группа '{group}' не найдена")
 
 
-def health(api: BoxApi, group: str, wait: float) -> int | None:
+def health(api: BoxApi, group: str, wait: float, poll: float = 2.0,
+           retrigger: float = 30.0) -> int | None:
     """Запустить URL-тест группы и дождаться успешной задержки до wait секунд."""
     deadline = time.monotonic() + wait
     started = int(time.time()) - 1
+    last_trigger: float | None = None
     while True:
+        now = time.monotonic()
         try:
-            api.url_test(group)
-            time.sleep(3)
+            if last_trigger is None or now - last_trigger >= retrigger:
+                api.url_test(group)
+                last_trigger = now
+                pause = poll if wait <= 0 else min(poll, max(0.0, deadline - time.monotonic()))
+                if pause > 0:
+                    time.sleep(pause)
             delay = group_delay(api, group, started)
             if delay:
                 return delay
         except BoxApiError:
-            pass
-        if time.monotonic() >= deadline:
+            last_trigger = None
+        left = deadline - time.monotonic()
+        if left <= 0:
             return None
-        time.sleep(2)
+        time.sleep(min(poll, left))
 
 
 def main(argv=None) -> int:

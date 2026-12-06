@@ -186,6 +186,95 @@ class TransportTest(unittest.TestCase):
         self.assertEqual((code, health.call_args.args[1]), (0, "global-auto-out"))
 
 
+class _FakeClock:
+    def __init__(self, start: float = 1000.0, unix_base: float = 1796538000.0):
+        self.t = start
+        self.start = start
+        self.unix_base = unix_base
+
+    def monotonic(self) -> float:
+        return self.t
+
+    def time(self) -> float:
+        return self.unix_base + (self.t - self.start)
+
+    def sleep(self, secs: float) -> None:
+        self.t += max(0.0, secs)
+
+
+class HealthTest(unittest.TestCase):
+    def _run_health(self, url_test_fn, groups_fn, wait=90.0, poll=2.0, retrigger=30.0):
+        from unittest.mock import MagicMock, patch
+
+        clock = _FakeClock()
+        api = MagicMock()
+        api.url_test.side_effect = lambda _tag: url_test_fn(clock)
+        api.groups.side_effect = lambda: groups_fn(clock)
+        with patch.object(box_api.time, "monotonic", side_effect=clock.monotonic), \
+             patch.object(box_api.time, "time", side_effect=clock.time), \
+             patch.object(box_api.time, "sleep", side_effect=clock.sleep):
+            delay = box_api.health(api, "failsafe-out", wait, poll=poll, retrigger=retrigger)
+        return delay, clock
+
+    @staticmethod
+    def _groups(url_test_time: int, delay: int = 31):
+        return [{"tag": "failsafe-out", "items": [
+            {"tag": LEAF, "url_test_time": url_test_time, "url_test_delay": delay},
+        ]}]
+
+    def test_health_waits_for_batched_publish_single_url_test(self):
+        triggers = []
+
+        def on_groups(clock):
+            # Имитируем sing-box 1.14.7: первые 25 с отдаётся старый снимок,
+            # затем разом публикуются результаты с метками первых секунд теста.
+            if clock.t < 1025.0:
+                return self._groups(int(clock.unix_base) - 100, delay=99)
+            return self._groups(int(clock.unix_base) + 2, delay=31)
+
+        delay, _ = self._run_health(lambda c: triggers.append(c.t), on_groups)
+        self.assertEqual(delay, 31)
+        self.assertEqual(triggers, [1000.0])
+
+    def test_health_retries_after_startup_api_error(self):
+        triggers = []
+
+        def on_url_test(clock):
+            triggers.append(clock.t)
+            if len(triggers) == 1:
+                raise BoxApiError("Connection refused")
+
+        delay, _ = self._run_health(
+            on_url_test,
+            lambda c: self._groups(int(c.unix_base) + 3, delay=45),
+        )
+        self.assertEqual(delay, 45)
+        self.assertEqual(len(triggers), 2)
+
+    def test_health_retriggers_after_interval(self):
+        triggers = []
+
+        def on_groups(clock):
+            if len(triggers) < 2:
+                return self._groups(int(clock.unix_base) - 50, delay=80)
+            return self._groups(int(clock.unix_base) + 31, delay=55)
+
+        delay, _ = self._run_health(lambda c: triggers.append(c.t), on_groups)
+        self.assertEqual(delay, 55)
+        self.assertEqual(triggers, [1000.0, 1030.0])
+
+    def test_health_timeout_returns_none(self):
+        triggers = []
+        delay, clock = self._run_health(
+            lambda c: triggers.append(c.t),
+            lambda c: self._groups(int(c.unix_base) - 50, delay=80),
+            wait=10.0,
+        )
+        self.assertIsNone(delay)
+        self.assertEqual(clock.t, 1010.0)
+        self.assertEqual(triggers, [1000.0])
+
+
 class _Cfg:
     poll = 5.0
     flush = 60.0

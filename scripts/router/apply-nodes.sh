@@ -39,7 +39,7 @@ CONFIG="$TARGET_DIR/config.json"
 RULES_MARK="${RULES_MARK:-/tmp/nodes-rules-changed}"
 CANDIDATE="${CANDIDATE:-${DATA:-/opt/nodes-tester}/config.candidate.json}"
 HEALTH_GROUP="${HEALTH_GROUP:-failsafe-out global-auto-out}"
-HEALTH_WAIT="${HEALTH_WAIT:-60}"
+HEALTH_WAIT="${HEALTH_WAIT:-90}"
 # Флаг «sing-box остановлен из админки» (nodes_tester.singbox_ctl): пока он есть, конфиг
 # не применяется и sing-box не поднимается.
 STOP_FLAG="${STOP_FLAG:-/var/run/nodes-tester/singbox-stopped}"
@@ -60,24 +60,22 @@ done
 log() { echo "[apply] $(date '+%F %T') $*"; logger -t nodes-apply "$*" 2>/dev/null || true; }
 die() { log "ОШИБКА: $*"; exit 1; }
 
-# Один запрос проверки: API-сервис sing-box отвечает, и URL-тест группы $HEALTH_GROUP
-# реально проходит до ноды. Адрес и секрет API — из services[type=api] работающего
-# config.json. Печатает задержку, мс.
+# Один запуск проверки: API-сервис sing-box отвечает, и URL-тест группы $HEALTH_GROUP
+# реально проходит до ноды в пределах $HEALTH_WAIT с. Адрес и секрет API — из
+# services[type=api] работающего config.json. Печатает задержку, мс.
 probe() {
-    PYTHONPATH="$PROJECT_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 -m nodes_common.box_api health --config "$CONFIG" --group $HEALTH_GROUP 2>/dev/null
+    PYTHONPATH="$PROJECT_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 -m nodes_common.box_api health \
+        --config "$CONFIG" --group $HEALTH_GROUP --wait "$HEALTH_WAIT" 2>/dev/null
 }
 
-# Ждать связности до $HEALTH_WAIT с (urltest-группам нужно время на первый замер).
+# Ждать связности до $HEALTH_WAIT с (sing-box 1.14.7+ публикует результаты urltest
+# разом по окончании прохода по всей группе, поэтому ожидание идёт в одном вызове
+# box_api health с общей меткой старта).
 healthy() {
-    waited=0
-    while [ "$waited" -lt "$HEALTH_WAIT" ]; do
-        if pidof sing-box >/dev/null && d="$(probe)"; then
-            log "связность есть: URL-тест $HEALTH_GROUP за ${d} мс"
-            return 0
-        fi
-        sleep 5
-        waited=$((waited + 5))
-    done
+    if d="$(probe)" && [ -n "$d" ] && pidof sing-box >/dev/null; then
+        log "связность есть: URL-тест $HEALTH_GROUP за ${d} мс"
+        return 0
+    fi
     log "связности нет $HEALTH_WAIT с (группа $HEALTH_GROUP)"
     return 1
 }
